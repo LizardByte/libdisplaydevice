@@ -43,6 +43,121 @@ namespace display_device {
       });
       return inactive;
     }
+
+    /**
+     * @brief Find the pending database topology recorded for an exact set of available devices.
+     * @param entries Pending database topologies to search.
+     * @param available_devices Available device IDs to match.
+     * @return Pointer to the matching entry, or nullptr if none matches.
+     */
+    const PendingDatabaseTopology *findPendingDatabaseTopology(const std::vector<PendingDatabaseTopology> &entries, const StringSet &available_devices) {
+      const auto it {std::ranges::find_if(entries, [&available_devices](const auto &entry) {
+        return entry.m_available_devices == available_devices;
+      })};
+      return it != entries.end() ? &*it : nullptr;
+    }
+
+    /**
+     * @brief Resolve the prior initial state to use as the base for `applySettings()`.
+     *
+     * Deferred-only database recovery records represent no active session, so a fresh stream uses the
+     * live desktop layout unless the current hardware set matches a pending database entry and Windows
+     * has only stream-only outputs active before the background revert timer fires.
+     * @param cached_state Persisted state currently loaded, if any.
+     * @param topology_before_changes Currently active OS topology.
+     * @param available_devices Currently available device IDs.
+     * @return Initial state to preserve, or `std::nullopt` to capture the live desktop.
+     */
+    std::optional<SingleDisplayConfigState::Initial> resolvePreviousInitialState(
+      const std::optional<SingleDisplayConfigState> &cached_state,
+      const ActiveTopology &topology_before_changes,
+      const StringSet &available_devices
+    ) {
+      if (!cached_state) {
+        return std::nullopt;
+      }
+
+      if (!cached_state->isDeferredDatabaseRecoveryOnly()) {
+        return cached_state->m_initial;
+      }
+
+      const auto *pending_db {findPendingDatabaseTopology(cached_state->m_modified.m_pending_database_topologies, available_devices)};
+      if (!pending_db || pending_db->m_topology.empty()) {
+        return std::nullopt;
+      }
+
+      if (const auto current_ids {win_utils::flattenTopology(topology_before_changes)}; current_ids.empty() || !std::ranges::all_of(current_ids, [&activated = cached_state->m_modified.m_activated_devices](const auto &id) {
+                                                                                          return activated.contains(id);
+                                                                                        })) {
+        return std::nullopt;
+      }
+
+      auto primary_devices {pending_db->m_primary_devices};
+      if (primary_devices.empty()) {
+        primary_devices.insert(pending_db->m_topology.front().begin(), pending_db->m_topology.front().end());
+      }
+      return SingleDisplayConfigState::Initial {pending_db->m_topology, std::move(primary_devices)};
+    }
+
+    /**
+     * @brief Update pending Windows database topology records after applying a topology change.
+     * @param entries Pending database topologies to update in place.
+     * @param dd_api Display device API queried for database persistence mode.
+     * @param available_devices Available device IDs present when the topology was written.
+     * @param initial_state Original initial state for `available_devices`.
+     * @param matches_initial_topology True when the applied topology restored `initial_state`.
+     */
+    void updatePendingDatabaseTopologies(
+      std::vector<PendingDatabaseTopology> &entries,
+      const WinDisplayDeviceInterface &dd_api,
+      const StringSet &available_devices,
+      const SingleDisplayConfigState::Initial &initial_state,
+      const bool matches_initial_topology
+    ) {
+      if (matches_initial_topology) {
+        std::erase_if(entries, [&available_devices](const auto &entry) {
+          return entry.m_available_devices == available_devices;
+        });
+        return;
+      }
+
+      if (!dd_api.savesToDatabase() || available_devices.empty() || initial_state.m_topology.empty() || findPendingDatabaseTopology(entries, available_devices) != nullptr) {
+        return;
+      }
+
+      entries.push_back(PendingDatabaseTopology {available_devices, initial_state.m_topology, initial_state.m_primary_devices});
+    }
+
+    /**
+     * @brief Check whether a previously active session's modified topology must be undone before switching.
+     * @param cached_state Persisted state currently loaded, if any.
+     * @param dd_api Display device API used to compare topologies.
+     * @param new_topology Target topology about to be applied.
+     * @return True when an active session holds a different modified topology that must be reverted first.
+     */
+    bool shouldRevertPreviousModifiedTopology(
+      const std::optional<SingleDisplayConfigState> &cached_state,
+      const WinDisplayDeviceInterface &dd_api,
+      const ActiveTopology &new_topology
+    ) {
+      return cached_state &&
+             !cached_state->isDeferredDatabaseRecoveryOnly() &&
+             !dd_api.isTopologyTheSame(cached_state->m_modified.m_topology, new_topology);
+    }
+
+    /**
+     * @brief Copy carried database-recovery metadata from a prior persisted record into `modified`.
+     * @param cached_state Persisted state currently loaded, if any.
+     * @param modified Destination modified state to update.
+     */
+    void carryForwardDatabaseRecoveryState(const std::optional<SingleDisplayConfigState> &cached_state, SingleDisplayConfigState::Modified &modified) {
+      if (!cached_state) {
+        return;
+      }
+
+      modified.m_pending_database_topologies = cached_state->m_modified.m_pending_database_topologies;
+      modified.m_activated_devices = cached_state->m_modified.m_activated_devices;
+    }
   }  // namespace
 
   SettingsManager::ApplyResult SettingsManager::applySettings(const SingleDisplayConfiguration &config) {
@@ -160,12 +275,15 @@ namespace display_device {
     }
 
     const auto &cached_state {m_persistence_state->getState()};
-    const auto new_initial_state {win_utils::computeInitialState(cached_state ? std::make_optional(cached_state->m_initial) : std::nullopt, topology_before_changes, devices)};
+    const auto available_devices {win_utils::getDeviceIds(devices)};
+    const auto previous_initial_state {resolvePreviousInitialState(cached_state, topology_before_changes, available_devices)};
+    const auto new_initial_state {win_utils::computeInitialState(previous_initial_state, topology_before_changes, devices)};
     if (!new_initial_state) {
       // Error already logged
       return std::nullopt;
     }
     SingleDisplayConfigState new_state {*new_initial_state};
+    carryForwardDatabaseRecoveryState(cached_state, new_state.m_modified);
 
     // In case some devices are no longer available in the system, we could try to strip them from the initial state
     // and hope that we are still "safe" to make further changes (to be determined by computeNewTopologyAndMetadata call below).
@@ -190,7 +308,7 @@ namespace display_device {
     }
 
     if (change_is_needed) {
-      if (cached_state && !m_dd_api->isTopologyTheSame(cached_state->m_modified.m_topology, new_topology)) {
+      if (shouldRevertPreviousModifiedTopology(cached_state, *m_dd_api, new_topology)) {
         DD_LOG(warning) << "To apply new display device settings, previous modifications must be undone! Trying to undo them now.";
         if (revertModifiedSettings(topology_before_changes, system_settings_touched) != RevertResult::Ok) {
           DD_LOG(error) << "Failed to apply new configuration, because the previous settings could not be reverted!";
@@ -218,13 +336,11 @@ namespace display_device {
       }
 
       // We can release the context later on if everything is successful as we are switching back to the non-stripped initial state.
-      release_context = m_dd_api->isTopologyTheSame(new_state.m_initial.m_topology, new_topology) && audio_is_captured;
+      const bool matches_initial_topology {m_dd_api->isTopologyTheSame(new_state.m_initial.m_topology, new_topology)};
+      release_context = matches_initial_topology && audio_is_captured;
+      updatePendingDatabaseTopologies(new_state.m_modified.m_pending_database_topologies, *m_dd_api, available_devices, *stripped_initial_state, matches_initial_topology);
     }
 
-    if (cached_state) {
-      new_state.m_modified.m_pending_topology_devices = cached_state->m_modified.m_pending_topology_devices;
-      new_state.m_modified.m_activated_devices = cached_state->m_modified.m_activated_devices;
-    }
     new_state.m_modified.m_topology = new_topology;
     return std::make_tuple(new_state, device_to_configure, additional_devices_to_configure);
   }

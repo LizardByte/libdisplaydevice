@@ -161,6 +161,15 @@ namespace display_device {
      */
     [[nodiscard]] bool recoverMissingTopology(const ActiveTopology &current_topology);
 
+    /**
+     * @brief Restore a deferred hardware-set database topology when its exact device set returns,
+     *        or deactivate an unexpected stream-only display while leaving unrelated layouts intact.
+     * @param current_topology Active topology before attempting deferred recovery.
+     * @param system_settings_touched Updated to true when a topology write is performed.
+     * @return Result enum indicating success or failure.
+     */
+    [[nodiscard]] RevertResult revertDeferredDatabaseTopologies(const ActiveTopology &current_topology, bool &system_settings_touched);
+
   private:
     std::shared_ptr<WinDisplayDeviceInterface> m_dd_api;
     std::shared_ptr<AudioContextInterface> m_audio_context_api;

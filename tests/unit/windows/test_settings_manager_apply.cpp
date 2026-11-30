@@ -125,6 +125,13 @@ namespace {
         .RetiresOnSaturation();
     }
 
+    void expectedSavesToDatabaseCall(InSequence & /* To ensure that sequence is created outside this scope */, const bool saves = false) const {
+      EXPECT_CALL(*m_dd_api, savesToDatabase())
+        .Times(1)
+        .WillOnce(Return(saves))
+        .RetiresOnSaturation();
+    }
+
     void expectedPersistenceCall(InSequence & /* To ensure that sequence is created outside this scope */, const std::optional<display_device::SingleDisplayConfigState> &state, const bool success = true) {
       EXPECT_CALL(*m_settings_persistence_api, store(*serializeState(state)))
         .Times(1)
@@ -236,6 +243,7 @@ namespace {
       expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, DEFAULT_CURRENT_TOPOLOGY);
       expectedSetTopologyCall(sequence, modified_topology);
       expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, modified_topology);
+      expectedSavesToDatabaseCall(sequence, false);
     }
 
     void expectedDisplayModeChangeCalls(InSequence &sequence /* To ensure that sequence is created outside this scope */, const display_device::DeviceDisplayModeMap &new_modes, const display_device::DeviceDisplayModeMap &verified_modes) {
@@ -553,6 +561,7 @@ TEST_F_S_MOCKED(PrepareTopology, AudioContextCaptured) {
   expectedCaptureCall(sequence, true);
   expectedSetTopologyCall(sequence, {{"DeviceId1"}});
   expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, {{"DeviceId1"}});
+  expectedSavesToDatabaseCall(sequence, false);
   expectedPersistenceCall(sequence, persistence_input);
   expectedHdrWorkaroundCalls(sequence);
 
@@ -595,6 +604,7 @@ TEST_F_S_MOCKED(PrepareTopology, AudioContextCaptureSkipped, NoDevicesAreGone) {
   expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, DEFAULT_CURRENT_TOPOLOGY);
   expectedSetTopologyCall(sequence, persistence_input.m_modified.m_topology);
   expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, persistence_input.m_modified.m_topology);
+  expectedSavesToDatabaseCall(sequence, false);
   expectedPersistenceCall(sequence, persistence_input);
   expectedHdrWorkaroundCalls(sequence);
 
@@ -614,6 +624,7 @@ TEST_F_S_MOCKED(PreparePrimaryDevice, FailedToGetPrimaryDevice) {
   expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, DEFAULT_CURRENT_TOPOLOGY);
   expectedSetTopologyCall(sequence, topology);
   expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, topology);
+  expectedSavesToDatabaseCall(sequence, false);
 
   expectedIsPrimaryCall(sequence, "DeviceId1", false);
   expectedIsPrimaryCall(sequence, "DeviceId2", false);
@@ -640,6 +651,7 @@ TEST_F_S_MOCKED(PreparePrimaryDevice, FailedToSetPrimaryDevice) {
   expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, DEFAULT_CURRENT_TOPOLOGY);
   expectedSetTopologyCall(sequence, topology);
   expectedIsTopologyTheSameCall(sequence, DEFAULT_CURRENT_TOPOLOGY, topology);
+  expectedSavesToDatabaseCall(sequence, false);
 
   expectedIsPrimaryCall(sequence, "DeviceId1");
   expectedSetAsPrimaryCall(sequence, "DeviceId4", false);

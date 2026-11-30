@@ -121,6 +121,20 @@ namespace display_device {
   using HdrStateMap = StringMap<std::optional<HdrState>>;
 
   /**
+   * @brief Saved Windows display database layout to restore when its hardware set returns.
+   */
+  struct PendingDatabaseTopology {
+    StringSet m_available_devices {};  ///< Available device IDs present when Windows' display database was updated.
+    ActiveTopology m_topology {};  ///< Original active topology to restore for `m_available_devices`.
+    StringSet m_primary_devices {};  ///< Original primary device IDs for `m_available_devices`.
+
+    /**
+     * @brief Comparator for strict equality.
+     */
+    friend bool operator==(const PendingDatabaseTopology &lhs, const PendingDatabaseTopology &rhs) = default;
+  };
+
+  /**
    * @brief Arbitrary data for making and undoing changes.
    */
   struct SingleDisplayConfigState {
@@ -147,7 +161,7 @@ namespace display_device {
       HdrStateMap m_original_hdr_states {};  ///< Original HDR states before modification.
       std::string m_original_primary_device {};  ///< Original primary device before modification.
       std::string m_interim_primary_device {};  ///< Primary device to restore while the original one is unavailable.
-      StringSet m_pending_topology_devices {};  ///< Original devices whose saved Windows database topology still needs to be restored once they return.
+      std::vector<PendingDatabaseTopology> m_pending_database_topologies {};  ///< Original database topologies awaiting restoration for their hardware sets.
       StringSet m_activated_devices {};  ///< Stream-only devices excluded when pending topology recovery runs later.
 
       /**
@@ -171,6 +185,12 @@ namespace display_device {
 
     Initial m_initial;  ///< Initial system state.
     Modified m_modified;  ///< Modified system state.
+
+    /**
+     * @brief Check whether this state holds only deferred database topology recovery with no active session.
+     * @return True when no active session topology or per-device modifications remain and at least one pending database topology is stored.
+     */
+    [[nodiscard]] bool isDeferredDatabaseRecoveryOnly() const;
 
     /**
      * @brief Comparator for strict equality.

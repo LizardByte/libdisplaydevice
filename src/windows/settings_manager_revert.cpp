@@ -224,30 +224,127 @@ namespace display_device {
     }
 
     /**
-     * @brief Collect originally missing devices whose saved Windows database topology still needs restoration.
-     *
-     * Tracks only the originally missing displays so a fallback panel added during recovery does not
-     * stay pending if the laptop lid is closed again before redocking.
-     * @param state Persisted state to inspect.
-     * @param initial Device IDs in the initial topology.
-     * @param available Currently enumerated device IDs.
-     * @param keep_pending_topology True when Windows' display database was updated and needs restoration on return.
-     * @return Pending topology device IDs that are still unavailable.
+     * @brief Remove any pending database topology entry matching `available`.
+     * @param entries Pending database topologies to update in place.
+     * @param available Available device set whose database entry was just restored.
      */
-    StringSet collectPendingTopologyDevices(const SingleDisplayConfigState &state, const StringSet &initial, const StringSet &available, const bool keep_pending_topology) {
-      if (!keep_pending_topology) {
-        return {};
-      }
+    void eraseDatabaseTopologyForDevices(std::vector<PendingDatabaseTopology> &entries, const StringSet &available) {
+      std::erase_if(entries, [&available](const auto &entry) {
+        return entry.m_available_devices == available;
+      });
+    }
 
-      const auto &tracked_topology_devices {
-        state.m_modified.m_pending_topology_devices.empty() ? initial : state.m_modified.m_pending_topology_devices
-      };
-      StringSet pending;
-      for (const auto &id : tracked_topology_devices) {
-        if (isPendingDevice(id, initial, available)) {
-          pending.insert(id);
+    /**
+     * @brief Append the first available built-in panel not activated only for streaming.
+     * @param devices Currently enumerated devices.
+     * @param available Available device IDs.
+     * @param activated Stream-only device IDs to exclude.
+     * @param target Recovery topology to extend.
+     * @param included Device IDs already present in `target`.
+     */
+    void appendInternalFallbackGroup(
+      const EnumeratedDeviceList &devices,
+      const StringSet &available,
+      const StringSet &activated,
+      ActiveTopology &target,
+      StringSet &included
+    ) {
+      // An arbitrary virtual/unknown output is not proof of a usable laptop screen.
+      for (const auto &device : devices) {
+        if (device.m_is_internal && !activated.contains(device.m_device_id)) {
+          appendRecoveryGroups({{device.m_device_id}}, available, activated, target, included);
+          return;
         }
       }
+    }
+
+    /**
+     * @brief Stage a replacement topology before switching off streaming outputs and verify readback.
+     * @param dd_api Display device API.
+     * @param current_topology Active topology before recovery.
+     * @param target Final recovery topology to activate.
+     * @param replacements Replacement device IDs that must become active before removing old outputs.
+     * @return True when `target` was applied and verified by readback.
+     */
+    bool applyStagedRecoveryTopology(
+      WinDisplayDeviceInterface &dd_api,
+      const ActiveTopology &current_topology,
+      const ActiveTopology &target,
+      const StringSet &replacements
+    ) {
+      // First activate the replacement without switching off the current output.
+      // Keep the target's groups intact, even when a member is already active, since cloned displays share a source.
+      ActiveTopology staged {current_topology};
+      stageRecoveryGroups(target, staged);
+      if (!dd_api.setTopology(staged)) {
+        return false;
+      }
+      if (const auto active {win_utils::flattenTopology(dd_api.getCurrentTopology())}; !std::ranges::all_of(replacements, [&active](const auto &id) {
+            return active.contains(id);
+          })) {
+        return false;
+      }
+      if (!dd_api.setTopology(target) || !dd_api.isTopologyTheSame(dd_api.getCurrentTopology(), target)) {
+        return false;
+      }
+      DD_LOG(info) << "Recovered display topology after original devices disappeared:\n"
+                   << toJson(target);
+      return true;
+    }
+
+    /**
+     * @brief Build a deferred-only state containing pending database topologies and activated stream devices.
+     * @param pending_database_topologies Hardware-set topologies still awaiting database restoration.
+     * @param activated Stream-only devices excluded during future recovery.
+     * @return Deferred-only state to persist.
+     */
+    SingleDisplayConfigState makeDeferredDatabaseRecoveryState(
+      std::vector<PendingDatabaseTopology> pending_database_topologies,
+      const StringSet &activated
+    ) {
+      SingleDisplayConfigState deferred;
+      StringSet relevant_activated;
+      for (const auto &entry : pending_database_topologies) {
+        const auto original_ids {win_utils::flattenTopology(entry.m_topology)};
+        for (const auto &id : activated) {
+          if (entry.m_available_devices.contains(id) && !original_ids.contains(id)) {
+            relevant_activated.insert(id);
+          }
+        }
+      }
+      deferred.m_modified.m_pending_database_topologies = std::move(pending_database_topologies);
+      deferred.m_modified.m_activated_devices = std::move(relevant_activated);
+      return deferred;
+    }
+
+    /**
+     * @brief Collect hardware-set database topologies that still need restoration after recovering `available`.
+     *
+     * When `state` came from an older record or fixture without explicit hardware-set snapshots,
+     * synthesizes an entry for `initial ∪ activated` so database-backed redock recovery still works.
+     * @param state Persisted state to inspect.
+     * @param initial Device IDs in the initial topology.
+     * @param activated Stream-only device IDs activated for streaming.
+     * @param available Currently enumerated device IDs whose database entry was just updated.
+     * @param keep_pending_topology True when Windows' display database was updated and needs restoration on return.
+     * @return Remaining pending database topologies for other hardware sets.
+     */
+    std::vector<PendingDatabaseTopology> collectRemainingDatabaseTopologies(
+      const SingleDisplayConfigState &state,
+      const StringSet &initial,
+      const StringSet &activated,
+      const StringSet &available,
+      const bool keep_pending_topology
+    ) {
+      auto pending {state.m_modified.m_pending_database_topologies};
+      if (keep_pending_topology && pending.empty()) {
+        StringSet fallback_available {initial};
+        fallback_available.insert(activated.begin(), activated.end());
+        if (!fallback_available.empty() && !state.m_initial.m_topology.empty()) {
+          pending.push_back(PendingDatabaseTopology {std::move(fallback_available), state.m_initial.m_topology, state.m_initial.m_primary_devices});
+        }
+      }
+      eraseDatabaseTopologyForDevices(pending, available);
       return pending;
     }
 
@@ -255,10 +352,11 @@ namespace display_device {
      * @brief Keep only the pending settings of original devices that are currently unavailable.
      *
      * These settings cannot be restored until the devices return, so they must outlive a topology recovery.
-     * When CCD writes update Windows' display database, original devices that are still unavailable also
-     * retain a pending topology record so their saved database layout is restored once they return.
-     * The modified topology is reduced to those devices, as they are all that is needed to restore the settings.
-     * The initial topology is extended with the recovered one, so that new settings can still be applied while the devices are away.
+     * When CCD writes update Windows' display database and no per-device settings remain pending, returns a
+     * deferred-only recovery state keyed by the exact hardware set whose database entry was modified so
+     * unrelated hardware configurations (such as open-lid redocking) are not overwritten.
+     * When per-device settings remain pending, the modified topology is reduced to those devices and the
+     * initial topology is extended with the recovered one so new settings can still be applied while away.
      * @param state State to filter.
      * @param available Currently enumerated device IDs.
      * @param recovered_topology Topology that replaced the original one.
@@ -280,10 +378,14 @@ namespace display_device {
         result.m_modified.m_original_primary_device.clear();
       }
       result.m_modified.m_interim_primary_device.clear();  // Already restored by the revert that led here.
-      result.m_modified.m_pending_topology_devices = collectPendingTopologyDevices(state, initial, available, keep_pending_topology);
+      result.m_modified.m_pending_database_topologies = collectRemainingDatabaseTopologies(state, initial, activated, available, keep_pending_topology);
 
-      if (!result.m_modified.hasModifications() && result.m_modified.m_pending_topology_devices.empty()) {
-        return std::nullopt;
+      if (!result.m_modified.hasModifications()) {
+        if (result.m_modified.m_pending_database_topologies.empty()) {
+          return std::nullopt;
+        }
+
+        return makeDeferredDatabaseRecoveryState(std::move(result.m_modified.m_pending_database_topologies), activated);
       }
 
       result.m_modified.m_activated_devices = activated;
@@ -598,14 +700,19 @@ namespace display_device {
       return RevertResult::TopologyIsInvalid;
     }
 
-    const ActiveTopology initial_topology {cached_state->m_initial.m_topology};
     bool system_settings_touched {false};
-    bool switched_to_modified_topology {false};
     boost::scope::scope_exit hdr_blank_always_executed_guard {[this, &system_settings_touched]() {
       if (system_settings_touched) {
         win_utils::blankHdrStates(*m_dd_api, m_workarounds.m_hdr_blank_delay);
       }
     }};
+
+    if (cached_state->isDeferredDatabaseRecoveryOnly()) {
+      return revertDeferredDatabaseTopologies(current_topology, system_settings_touched);
+    }
+
+    const ActiveTopology initial_topology {cached_state->m_initial.m_topology};
+    bool switched_to_modified_topology {false};
     boost::scope::scope_exit topology_prep_guard {[this, &current_topology, &initial_topology, &system_settings_touched, &switched_to_modified_topology]() {
       restoreTopologyOnRevertFailure(*m_dd_api, current_topology, initial_topology, switched_to_modified_topology, system_settings_touched);
     }};
@@ -635,6 +742,12 @@ namespace display_device {
 
       // Original devices that are still unplugged keep their settings (and saved database topology, when enabled) until they return.
       pending_state = keepUnavailableSettings(*cached_state, win_utils::getDeviceIds(m_dd_api->enumAvailableDevices()), m_dd_api->getCurrentTopology(), m_dd_api->savesToDatabase());
+    } else if (!cached_state->m_modified.m_pending_database_topologies.empty()) {
+      auto remaining {cached_state->m_modified.m_pending_database_topologies};
+      eraseDatabaseTopologyForDevices(remaining, win_utils::getDeviceIds(m_dd_api->enumAvailableDevices()));
+      if (!remaining.empty()) {
+        pending_state = makeDeferredDatabaseRecoveryState(std::move(remaining), collectActivatedDevices(*cached_state));
+      }
     }
 
     if (!m_persistence_state->persistState(pending_state)) {
@@ -649,6 +762,77 @@ namespace display_device {
     // Disable guards
     topology_prep_guard.set_active(false);
     return RevertResult::Ok;
+  }
+
+  SettingsManager::RevertResult SettingsManager::revertDeferredDatabaseTopologies(const ActiveTopology &current_topology, bool &system_settings_touched) {
+    const auto &cached_state {*m_persistence_state->getState()};
+    const auto devices {m_dd_api->enumAvailableDevices()};
+    const auto available {win_utils::getDeviceIds(devices)};
+    if (available.empty()) {
+      return RevertResult::SwitchingTopologyFailed;
+    }
+
+    auto remaining {cached_state.m_modified.m_pending_database_topologies};
+    if (const auto match_it {std::ranges::find_if(remaining, [&available](const auto &entry) {
+          return entry.m_available_devices == available;
+        })};
+        match_it != remaining.end()) {
+      if (!m_dd_api->isTopologyValid(match_it->m_topology)) {
+        DD_LOG(error) << "Trying to revert to an invalid pending database topology:\n"
+                      << toJson(match_it->m_topology);
+        return RevertResult::TopologyIsInvalid;
+      }
+
+      const bool is_topology_the_same {m_dd_api->isTopologyTheSame(current_topology, match_it->m_topology)};
+      system_settings_touched = system_settings_touched || !is_topology_the_same;
+      if (!is_topology_the_same && !m_dd_api->setTopology(match_it->m_topology)) {
+        DD_LOG(error) << "Failed to restore pending database topology:\n"
+                      << toJson(match_it->m_topology);
+        return RevertResult::SwitchingTopologyFailed;
+      }
+
+      remaining.erase(match_it);
+      std::optional<SingleDisplayConfigState> next_state;
+      if (!remaining.empty()) {
+        next_state = makeDeferredDatabaseRecoveryState(std::move(remaining), cached_state.m_modified.m_activated_devices);
+      }
+
+      if (!m_persistence_state->persistState(next_state)) {
+        DD_LOG(error) << "Failed to save reverted pending database topology state!";
+        return RevertResult::PersistenceSaveFailed;
+      }
+
+      if (m_audio_context_api->isCaptured()) {
+        m_audio_context_api->release();
+      }
+      return RevertResult::Ok;
+    }
+
+    const auto &activated {cached_state.m_modified.m_activated_devices};
+    if (const auto active_ids {win_utils::flattenTopology(current_topology)}; std::ranges::none_of(active_ids, [&activated](const auto &id) {
+          return activated.contains(id);
+        })) {
+      return RevertResult::Ok;
+    }
+
+    ActiveTopology target;
+    StringSet included;
+    for (const auto &entry : remaining) {
+      appendRecoveryGroups(entry.m_topology, available, activated, target, included);
+    }
+    if (target.empty()) {
+      appendInternalFallbackGroup(devices, available, activated, target, included);
+    }
+    if (target.empty()) {
+      return RevertResult::SwitchingTopologyFailed;
+    }
+
+    const auto replacements {win_utils::flattenTopology(target)};
+    appendRecoveryGroups(current_topology, available, activated, target, included);
+    system_settings_touched = true;
+    return applyStagedRecoveryTopology(*m_dd_api, current_topology, target, replacements) ?
+             RevertResult::Ok :
+             RevertResult::SwitchingTopologyFailed;
   }
 
   bool SettingsManager::recoverMissingTopology(const ActiveTopology &current_topology) {
@@ -668,13 +852,7 @@ namespace display_device {
     StringSet included;
     appendRecoveryGroups(state.m_initial.m_topology, available, activated, target, included);
     if (target.empty()) {
-      // An arbitrary virtual/unknown output is not proof of a usable laptop screen.
-      for (const auto &device : devices) {
-        if (device.m_is_internal && !activated.contains(device.m_device_id)) {
-          appendRecoveryGroups({{device.m_device_id}}, available, activated, target, included);
-          break;
-        }
-      }
+      appendInternalFallbackGroup(devices, available, activated, target, included);
     }
     if (target.empty()) {
       return false;  // Closed lid and no original display: retain pending recovery.
@@ -682,24 +860,7 @@ namespace display_device {
     const auto replacements {win_utils::flattenTopology(target)};
     appendRecoveryGroups(current_topology, available, activated, target, included);  // Preserve unrelated displays activated by the user.
 
-    // First activate the replacement without switching off the current output.
-    // Keep the target's groups intact, even when a member is already active, since cloned displays share a source.
-    ActiveTopology staged {current_topology};
-    stageRecoveryGroups(target, staged);
-    if (!m_dd_api->setTopology(staged)) {
-      return false;
-    }
-    if (const auto active {win_utils::flattenTopology(m_dd_api->getCurrentTopology())}; !std::ranges::all_of(replacements, [&active](const auto &id) {
-          return active.contains(id);
-        })) {
-      return false;
-    }
-    if (!m_dd_api->setTopology(target) || !m_dd_api->isTopologyTheSame(m_dd_api->getCurrentTopology(), target)) {
-      return false;
-    }
-    DD_LOG(info) << "Recovered display topology after original devices disappeared:\n"
-                 << toJson(target);
-    return true;
+    return applyStagedRecoveryTopology(*m_dd_api, current_topology, target, replacements);
   }
 
   SettingsManager::RevertResult SettingsManager::revertModifiedHdrStates(const SingleDisplayConfigState::Modified &modified_state, DdGuardFn &guard_fn, bool &system_settings_touched, bool *query_failed) {
@@ -867,7 +1028,7 @@ namespace display_device {
 
     auto cleared_data {*cached_state};
     cleared_data.m_modified = {cleared_data.m_modified.m_topology};
-    cleared_data.m_modified.m_pending_topology_devices = cached_state->m_modified.m_pending_topology_devices;
+    cleared_data.m_modified.m_pending_database_topologies = cached_state->m_modified.m_pending_database_topologies;
     cleared_data.m_modified.m_activated_devices = cached_state->m_modified.m_activated_devices;
     if (!m_persistence_state->persistState(cleared_data)) {
       DD_LOG(error) << "Failed to save reverted settings! Undoing changes to modified topology...";

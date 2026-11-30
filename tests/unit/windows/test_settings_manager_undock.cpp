@@ -33,6 +33,10 @@ namespace {
     bool lie_about_cleanup {};
     bool split_clones {};
     bool saves_to_database {};
+    bool has_initial_record {true};
+    bool fail_dock_switch {};
+    bool audio_captured {};
+    int audio_releases {};
     int clears {};
     std::vector<std::uint8_t> stored_record;
     std::shared_ptr<NiceMock<MockWinDisplayDevice>> api = std::make_shared<NiceMock<MockWinDisplayDevice>>();
@@ -60,6 +64,9 @@ namespace {
         }
       }
       if (fail_activation && ids.contains("panel")) {
+        return false;
+      }
+      if (fail_dock_switch && ids.contains("dock")) {
         return false;
       }
       if (split_clones && ids.contains("left") && ids.contains("right") && std::ranges::none_of(target, [](const auto &group) {
@@ -111,8 +118,22 @@ namespace {
         }
         return states;
       });
-      ON_CALL(*persistence, load()).WillByDefault([this] {
-        return stored_record.empty() ? serializeState(state) : std::make_optional(stored_record);
+      ON_CALL(*audio, capture()).WillByDefault([this] {
+        audio_captured = true;
+        return true;
+      });
+      ON_CALL(*audio, isCaptured()).WillByDefault([this] {
+        return audio_captured;
+      });
+      ON_CALL(*audio, release()).WillByDefault([this] {
+        audio_captured = false;
+        ++audio_releases;
+      });
+      ON_CALL(*persistence, load()).WillByDefault([this]() -> std::optional<std::vector<std::uint8_t>> {
+        if (!stored_record.empty()) {
+          return stored_record;
+        }
+        return has_initial_record ? serializeState(state) : std::nullopt;
       });
       ON_CALL(*persistence, store(_)).WillByDefault([this](const std::vector<std::uint8_t> &data) {
         stored_record = data;
@@ -123,6 +144,7 @@ namespace {
           return false;
         }
         stored_record.clear();
+        has_initial_record = false;
         ++clears;
         return true;
       });
@@ -132,6 +154,51 @@ namespace {
     /** @brief Make the built-in panel available after opening the lid. */
     void openLid() {
       devices.push_back({.m_device_id = "panel", .m_is_internal = true});
+    }
+
+    /** @brief Build an EnsureOnlyDisplay configuration targeting `device_id`. */
+    [[nodiscard]] static SingleDisplayConfiguration makeEnsureOnlyConfig(std::string device_id) {
+      SingleDisplayConfiguration config;
+      config.m_device_id = std::move(device_id);
+      config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureOnlyDisplay;
+      return config;
+    }
+
+    /** @brief Start a database-backed stream on a docked closed-lid laptop and recover to the internal panel after undocking. */
+    void startClosedLidDockedStreamAndRecoverToPanel(const bool panel_enumerated_while_closed = false) {
+      saves_to_database = true;
+      has_initial_record = false;
+      active = {{"dock"}};
+      devices = {
+        {.m_device_id = "dock", .m_info = EnumeratedDevice::Info {.m_primary = true}},
+        {.m_device_id = "stream"}
+      };
+      if (panel_enumerated_while_closed) {
+        openLid();
+      }
+      init();
+
+      ASSERT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
+      ASSERT_EQ(active, (ActiveTopology {{"stream"}}));
+
+      // Unplug the dock while the lid is closed and disconnect Moonlight.
+      devices = {{.m_device_id = "stream"}};
+      if (panel_enumerated_while_closed) {
+        openLid();
+        fail_activation = true;
+      }
+      ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::SwitchingTopologyFailed);
+      ASSERT_EQ(clears, 0);
+
+      // Open the lid: the built-in panel takes over and the virtual display turns off.
+      if (panel_enumerated_while_closed) {
+        fail_activation = false;
+      } else {
+        openLid();
+      }
+      ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+      ASSERT_EQ(active, (ActiveTopology {{"panel"}}));
+      ASSERT_EQ(clears, 0);
     }
   };
 }  // namespace
@@ -406,7 +473,7 @@ TEST_F(UndockRecovery, DatabaseBackedTopologyStaysPendingUntilClosedLidRedock) {
   openLid();
   init();
 
-  // Undocked recovery restores the built-in panel, but retains pending topology recovery for the missing dock.
+  // Legacy/unapplied record without explicit hardware-set snapshot synthesizes {dock, stream}.
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
   EXPECT_EQ(active, (ActiveTopology {{"panel"}}));
   EXPECT_EQ(clears, 0);
@@ -421,53 +488,251 @@ TEST_F(UndockRecovery, DatabaseBackedTopologyStaysPendingUntilClosedLidRedock) {
   EXPECT_TRUE(stored_record.empty());
 }
 
-TEST_F(UndockRecovery, DatabaseBackedPendingTopologySurvivesUndockedStreamAndClearsOnOpenLidRedock) {
-  saves_to_database = true;
-  openLid();
-  init();
+TEST_F(UndockRecovery, DatabaseBackedOpenLidRedockLeavesLayoutUntouchedUntilLidCloses) {
+  startClosedLidDockedStreamAndRecoverToPanel(false);
 
+  // Reconnect the dock with the lid open: Windows restores its untouched open-lid docked layout (external-only).
+  devices.push_back({.m_device_id = "dock", .m_info = EnumeratedDevice::Info {.m_primary = true}});
+  active = {{"dock"}};
+  writes.clear();
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"panel"}}));
+  EXPECT_TRUE(writes.empty());
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
   EXPECT_EQ(clears, 0);
 
-  // Start and stop another stream while still undocked.
-  devices[1].m_info = EnumeratedDevice::Info {.m_primary = true};
-  SingleDisplayConfiguration config;
-  config.m_device_id = "stream";
-  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureOnlyDisplay;
-  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"stream"}}));
-
+  // Later closing the lid switches to Windows' lid-closed database key {dock, stream}, which still holds the stream layout.
+  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
+  active = {{"stream"}};
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"panel"}}));
-  EXPECT_EQ(clears, 0);
-
-  // Redocking with the lid open restores the dock alongside the panel and clears the pending record.
-  devices.push_back({.m_device_id = "dock"});
-  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"dock", "panel"}));
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
   EXPECT_EQ(clears, 1);
 }
 
-TEST_F(UndockRecovery, DatabaseBackedPartialRedockKeepsOnlyStillMissingDisplaysPending) {
-  saves_to_database = true;
-  state.m_initial = {{{"dock1"}, {"dock2"}}, {"dock1"}};
-  openLid();
-  init();
+TEST_F(UndockRecovery, DatabaseBackedSameHardwareSetOpenLidRedockRestoresExactOriginalLayout) {
+  // Laptop firmware that keeps the internal panel enumerated while the lid is closed shares {dock, panel, stream}.
+  startClosedLidDockedStreamAndRecoverToPanel(true);
 
+  // Reconnecting the dock matches {dock, panel, stream} immediately and restores exact [[dock]] without forcing Extended mode.
+  devices.push_back({.m_device_id = "dock"});
+  active = {{"stream"}};
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedUnexpectedStreamDisplayOnOpenLidRedockIsDeactivated) {
+  startClosedLidDockedStreamAndRecoverToPanel(false);
+
+  // Even on a different hardware set {dock, panel, stream}, if Windows unexpectedly activates the stream display, deactivate it.
+  devices.push_back({.m_device_id = "dock"});
+  active = {{"stream"}};
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 0);
+
+  // Closing the lid still repairs {dock, stream} and clears persistence.
+  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
+  active = {{"stream"}};
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedFreshStreamWhileOpenLidDockedUsesLiveLayoutAndPreservesClosedLidPending) {
+  startClosedLidDockedStreamAndRecoverToPanel(false);
+
+  // Open-lid redock restores the user's open-lid Extended layout; revert leaves it untouched.
+  devices = {
+    {.m_device_id = "stream"},
+    {.m_device_id = "panel", .m_info = EnumeratedDevice::Info {.m_primary = false}, .m_is_internal = true},
+    {.m_device_id = "dock", .m_info = EnumeratedDevice::Info {.m_primary = true}}
+  };
+  active = {{"dock"}, {"panel"}};
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(clears, 0);
+
+  // Start and stop a fresh stream while open-lid docked: must revert to live [[dock], [panel]], not stale [[panel]].
+  EXPECT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"stream"}}));
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"dock", "panel"}));
+  EXPECT_EQ(clears, 0);
+
+  // Starting and cleanly reverting a stream on the dock monitor must not mark "dock" as a stream-only output.
+  devices = {
+    {.m_device_id = "stream"},
+    {.m_device_id = "panel", .m_info = EnumeratedDevice::Info {.m_primary = true}, .m_is_internal = true},
+    {.m_device_id = "dock"}
+  };
+  active = {{"panel"}};
+  EXPECT_EQ(manager->applySettings(makeEnsureOnlyConfig("dock")), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
   EXPECT_EQ(active, (ActiveTopology {{"panel"}}));
   EXPECT_EQ(clears, 0);
 
-  // Returning one of two docked monitors recovers it while keeping the second monitor pending.
-  devices.push_back({.m_device_id = "dock1"});
+  active = {{"dock"}};
+  writes.clear();
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"dock1", "panel"}));
+  EXPECT_TRUE(writes.empty());
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
   EXPECT_EQ(clears, 0);
 
-  // Returning the second monitor completes recovery and clears persistence.
-  devices.push_back({.m_device_id = "dock2"});
+  // Closing the lid later still repairs the lid-closed {dock, stream} database entry.
+  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
+  active = {{"stream"}};
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"dock1", "dock2", "panel"}));
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedStreamStartingBeforeClosedLidRevertRestoresOriginalLayout) {
+  startClosedLidDockedStreamAndRecoverToPanel(false);
+
+  // Lid closes and Windows loads the poisoned stream layout before the background revert timer runs.
+  devices = {
+    {.m_device_id = "stream", .m_info = EnumeratedDevice::Info {.m_primary = true}},
+    {.m_device_id = "dock"}
+  };
+  active = {{"stream"}};
+  writes.clear();
+  EXPECT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
+  EXPECT_TRUE(writes.empty());
+
+  // Ending that stream restores the original [[dock]] layout instead of keeping [[stream]].
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedManualLayoutAndSwitchBackToInitialClearsPendingEntry) {
+  startClosedLidDockedStreamAndRecoverToPanel(false);
+
+  // User closes the lid on the dock and manually switches back to [[dock]] before starting a stream.
+  devices = {
+    {.m_device_id = "stream"},
+    {.m_device_id = "dock", .m_info = EnumeratedDevice::Info {.m_primary = true}}
+  };
+  active = {{"dock"}};
+  EXPECT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"stream"}}));
+
+  // Switching back to the initial display within the same session clears the pending {dock, stream} database entry.
+  EXPECT_EQ(manager->applySettings(makeEnsureOnlyConfig("dock")), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedMultipleHardwareSetsClearIndependently) {
+  startClosedLidDockedStreamAndRecoverToPanel(false);
+
+  // Start a second stream with a portable monitor attached, then unplug the portable monitor before disconnecting.
+  devices = {
+    {.m_device_id = "stream"},
+    {.m_device_id = "panel", .m_info = EnumeratedDevice::Info {.m_primary = true}, .m_is_internal = true},
+    {.m_device_id = "portable", .m_info = EnumeratedDevice::Info {.m_primary = false}}
+  };
+  active = {{"panel"}, {"portable"}};
+  EXPECT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"stream"}}));
+
+  // Unplug portable monitor, disconnect -> recovers to [[panel]] with both {dock, stream} and {panel, portable, stream} pending.
+  devices = {
+    {.m_device_id = "stream"},
+    {.m_device_id = "panel", .m_is_internal = true}
+  };
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"panel"}}));
+  EXPECT_EQ(clears, 0);
+
+  // Reconnecting the portable monitor repairs only {panel, portable, stream} and keeps {dock, stream} pending.
+  devices.push_back({.m_device_id = "portable"});
+  active = {{"stream"}};
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"panel", "portable"}));
+  EXPECT_EQ(clears, 0);
+
+  // Closing the lid on the dock repairs {dock, stream} and clears persistence.
+  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
+  active = {{"stream"}};
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedDeferredRecoveryHandlesErrorsAndFallbacks) {
+  saves_to_database = true;
+  state = SingleDisplayConfigState {};
+  state.m_modified.m_pending_database_topologies = {
+    PendingDatabaseTopology {{"dock", "stream"}, {{"dock"}}, {}}
+  };
+  state.m_modified.m_activated_devices = {"stream"};
+  active = {{"stream"}};
+  devices = {};
+  init();
+
+  // Empty device enumeration fails without clearing persistence.
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::SwitchingTopologyFailed);
+  EXPECT_EQ(clears, 0);
+
+  // Defensive fallback fails when neither original displays nor an internal panel are available.
+  devices = {{.m_device_id = "stream"}};
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::SwitchingTopologyFailed);
+  EXPECT_EQ(clears, 0);
+
+  // Defensive fallback uses the internal panel when original displays are still absent.
+  openLid();
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"panel"}}));
+  EXPECT_EQ(clears, 0);
+
+  // Exact match fails cleanly when setTopology fails, and again when clearing persistence fails.
+  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
+  active = {{"stream"}};
+  fail_dock_switch = true;
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::SwitchingTopologyFailed);
+  fail_dock_switch = false;
+
+  fail_clear = true;
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::PersistenceSaveFailed);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 0);
+
+  fail_clear = false;
+  audio_captured = true;
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(clears, 1);
+  EXPECT_EQ(audio_releases, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedDeferredRecoveryRejectsInvalidPendingTopologyAndUsesPrimaryFallbackOnApply) {
+  saves_to_database = true;
+  state = SingleDisplayConfigState {};
+  state.m_modified.m_pending_database_topologies = {
+    PendingDatabaseTopology {{"dock", "stream"}, {}, {}}
+  };
+  state.m_modified.m_activated_devices = {"stream"};
+  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
+  active = {{"stream"}};
+  init();
+
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::TopologyIsInvalid);
+
+  // With valid topology and empty primary_devices, applySettings falls back to the first topology group as primary.
+  state.m_modified.m_pending_database_topologies = {
+    PendingDatabaseTopology {{"dock", "stream"}, {{"dock"}}, {}}
+  };
+  stored_record.clear();
+  devices = {
+    {.m_device_id = "stream", .m_info = EnumeratedDevice::Info {.m_primary = true}},
+    {.m_device_id = "dock"}
+  };
+  init();
+  EXPECT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
   EXPECT_EQ(clears, 1);
 }

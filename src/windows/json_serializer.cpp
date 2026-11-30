@@ -12,6 +12,7 @@
 namespace display_device {
   // Structs
   DD_JSON_DEFINE_SERIALIZE_STRUCT(DisplayMode, resolution, refresh_rate)
+  DD_JSON_DEFINE_SERIALIZE_STRUCT(PendingDatabaseTopology, available_devices, topology, primary_devices)
   DD_JSON_DEFINE_SERIALIZE_STRUCT(SingleDisplayConfigState::Initial, topology, primary_devices)
 
   /**
@@ -27,8 +28,8 @@ namespace display_device {
     if (!nlohmann_json_t.m_interim_primary_device.empty()) {
       DD_JSON_TO(interim_primary_device)
     }
-    if (!nlohmann_json_t.m_pending_topology_devices.empty()) {
-      DD_JSON_TO(pending_topology_devices)
+    if (!nlohmann_json_t.m_pending_database_topologies.empty()) {
+      DD_JSON_TO(pending_database_topologies)
     }
     if (!nlohmann_json_t.m_activated_devices.empty()) {
       DD_JSON_TO(activated_devices)
@@ -46,7 +47,7 @@ namespace display_device {
     DD_JSON_FROM(original_hdr_states)
     DD_JSON_FROM(original_primary_device)
     nlohmann_json_t.m_interim_primary_device = nlohmann_json_j.value("interim_primary_device", std::string {});
-    nlohmann_json_t.m_pending_topology_devices = nlohmann_json_j.value("pending_topology_devices", StringSet {});
+    nlohmann_json_t.m_pending_database_topologies = nlohmann_json_j.value("pending_database_topologies", std::vector<PendingDatabaseTopology> {});
     nlohmann_json_t.m_activated_devices = nlohmann_json_j.value("activated_devices", StringSet {});
   }
 
