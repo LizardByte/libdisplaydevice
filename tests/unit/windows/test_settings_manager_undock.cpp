@@ -228,6 +228,26 @@ namespace {
       EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
       EXPECT_EQ(clears, 1);
     }
+
+    /** @brief Seed a pending closed-lid dual-dock layout and initialize the manager on `initial_active`. */
+    void seedPendingDualDockLayout(const ActiveTopology &initial_active, const bool include_panel) {
+      saves_to_database = true;
+      state = {};
+      state.m_modified.m_pending_database_topologies = {
+        PendingDatabaseTopology {{"dock", "second", "stream"}, {{"dock"}, {"second"}}, {"dock"}}
+      };
+      state.m_modified.m_activated_devices = {"stream"};
+      devices = {
+        {.m_device_id = "dock", .m_info = EnumeratedDevice::Info {.m_primary = true}},
+        {.m_device_id = "second"},
+        {.m_device_id = "stream"}
+      };
+      if (include_panel) {
+        devices.push_back({.m_device_id = "panel", .m_info = EnumeratedDevice::Info {.m_primary = false}, .m_is_internal = true});
+      }
+      active = initial_active;
+      init();
+    }
   };
 }  // namespace
 
@@ -736,5 +756,49 @@ TEST_F(UndockRecovery, DatabaseBackedDeferredRecoveryRejectsInvalidPendingTopolo
   EXPECT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
   EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedLidClosesDuringAnotherStreamPreservesClosedLidLayout) {
+  const ActiveTopology closed_lid_layout {{"dock"}, {"second"}};
+  const ActiveTopology open_lid_layout {{"dock"}, {"panel"}};
+  seedPendingDualDockLayout(open_lid_layout, true);
+
+  ASSERT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
+  ASSERT_EQ(active, (ActiveTopology {{"stream"}}));
+
+  // Closing the lid during the open-lid stream returns Windows to the closed-lid hardware set.
+  devices.pop_back();
+  ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 0);
+
+  // Next retry restores the preserved closed-lid layout while keeping the open-lid layout pending.
+  ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, closed_lid_layout);
+  EXPECT_EQ(clears, 0);
+
+  // Reopening the lid restores the open-lid layout and clears persistence.
+  openLid();
+  active = {{"stream"}};
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, open_lid_layout);
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, DatabaseBackedDifferentManualLayoutPreservesPendingEntryAcrossApplyAndRevert) {
+  const ActiveTopology saved_dual_layout {{"dock"}, {"second"}};
+  seedPendingDualDockLayout({{"dock"}}, false);
+
+  // Starting from a different single-display layout and switching back or reverting must not erase the dual-display entry.
+  ASSERT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
+  ASSERT_EQ(manager->applySettings(makeEnsureOnlyConfig("dock")), SettingsManager::ApplyResult::Ok);
+  ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 0);
+
+  // Subsequent deferred recovery restores the original dual-display layout and clears persistence.
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, saved_dual_layout);
   EXPECT_EQ(clears, 1);
 }

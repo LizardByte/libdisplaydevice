@@ -224,13 +224,18 @@ namespace display_device {
     }
 
     /**
-     * @brief Remove any pending database topology entry matching `available`.
+     * @brief Remove any pending database topology entry whose hardware set and saved layout match the restored topology.
      * @param entries Pending database topologies to update in place.
      * @param available Available device set whose database entry was just restored.
+     * @param restored_topology Topology restored for that hardware set.
      */
-    void eraseDatabaseTopologyForDevices(std::vector<PendingDatabaseTopology> &entries, const StringSet &available) {
-      std::erase_if(entries, [&available](const auto &entry) {
-        return entry.m_available_devices == available;
+    void eraseDatabaseTopologyForDevices(
+      std::vector<PendingDatabaseTopology> &entries,
+      const StringSet &available,
+      const ActiveTopology &restored_topology
+    ) {
+      std::erase_if(entries, [&available, &restored_topology](const auto &entry) {
+        return entry.m_available_devices == available && areTopologiesEquivalent(entry.m_topology, restored_topology);
       });
     }
 
@@ -326,14 +331,16 @@ namespace display_device {
      * @param initial Device IDs in the initial topology.
      * @param activated Stream-only device IDs activated for streaming.
      * @param available Currently enumerated device IDs whose database entry was just updated.
+     * @param recovered_topology Topology just restored.
      * @param keep_pending_topology True when Windows' display database was updated and needs restoration on return.
-     * @return Remaining pending database topologies for other hardware sets.
+     * @return Pending database topologies that still need restoration.
      */
     std::vector<PendingDatabaseTopology> collectRemainingDatabaseTopologies(
       const SingleDisplayConfigState &state,
       const StringSet &initial,
       const StringSet &activated,
       const StringSet &available,
+      const ActiveTopology &recovered_topology,
       const bool keep_pending_topology
     ) {
       auto pending {state.m_modified.m_pending_database_topologies};
@@ -344,7 +351,7 @@ namespace display_device {
           pending.emplace_back(std::move(fallback_available), state.m_initial.m_topology, state.m_initial.m_primary_devices);
         }
       }
-      eraseDatabaseTopologyForDevices(pending, available);
+      eraseDatabaseTopologyForDevices(pending, available, recovered_topology);
       return pending;
     }
 
@@ -378,7 +385,7 @@ namespace display_device {
         result.m_modified.m_original_primary_device.clear();
       }
       result.m_modified.m_interim_primary_device.clear();  // Already restored by the revert that led here.
-      result.m_modified.m_pending_database_topologies = collectRemainingDatabaseTopologies(state, initial, activated, available, keep_pending_topology);
+      result.m_modified.m_pending_database_topologies = collectRemainingDatabaseTopologies(state, initial, activated, available, recovered_topology, keep_pending_topology);
 
       if (!result.m_modified.hasModifications()) {
         if (result.m_modified.m_pending_database_topologies.empty()) {
@@ -744,7 +751,7 @@ namespace display_device {
       pending_state = keepUnavailableSettings(*cached_state, win_utils::getDeviceIds(m_dd_api->enumAvailableDevices()), m_dd_api->getCurrentTopology(), m_dd_api->savesToDatabase());
     } else if (!cached_state->m_modified.m_pending_database_topologies.empty()) {
       auto remaining {cached_state->m_modified.m_pending_database_topologies};
-      eraseDatabaseTopologyForDevices(remaining, win_utils::getDeviceIds(m_dd_api->enumAvailableDevices()));
+      eraseDatabaseTopologyForDevices(remaining, win_utils::getDeviceIds(m_dd_api->enumAvailableDevices()), initial_topology);
       if (!remaining.empty()) {
         pending_state = makeDeferredDatabaseRecoveryState(std::move(remaining), collectActivatedDevices(*cached_state));
       }

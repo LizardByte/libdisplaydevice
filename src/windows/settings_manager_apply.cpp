@@ -116,8 +116,8 @@ namespace display_device {
       const bool matches_initial_topology
     ) {
       if (matches_initial_topology) {
-        std::erase_if(entries, [&available_devices](const auto &entry) {
-          return entry.m_available_devices == available_devices;
+        std::erase_if(entries, [&available_devices, &dd_api, &initial_state](const auto &entry) {
+          return entry.m_available_devices == available_devices && dd_api.isTopologyTheSame(entry.m_topology, initial_state.m_topology);
         });
         return;
       }
