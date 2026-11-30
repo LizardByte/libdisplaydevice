@@ -32,11 +32,20 @@ namespace {
     bool fail_clear {};
     bool lie_about_cleanup {};
     bool split_clones {};
+
+    struct AudioState {
+      bool captured {};
+      int releases {};
+    };
+
+    struct DatabaseRecoveryOptions {
+      bool has_initial_record {true};
+      bool fail_dock_switch {};
+    };
+
     bool saves_to_database {};
-    bool has_initial_record {true};
-    bool fail_dock_switch {};
-    bool audio_captured {};
-    int audio_releases {};
+    DatabaseRecoveryOptions db_options;
+    AudioState audio_state;
     int clears {};
     std::vector<std::uint8_t> stored_record;
     std::shared_ptr<NiceMock<MockWinDisplayDevice>> api = std::make_shared<NiceMock<MockWinDisplayDevice>>();
@@ -66,7 +75,7 @@ namespace {
       if (fail_activation && ids.contains("panel")) {
         return false;
       }
-      if (fail_dock_switch && ids.contains("dock")) {
+      if (db_options.fail_dock_switch && ids.contains("dock")) {
         return false;
       }
       if (split_clones && ids.contains("left") && ids.contains("right") && std::ranges::none_of(target, [](const auto &group) {
@@ -119,21 +128,21 @@ namespace {
         return states;
       });
       ON_CALL(*audio, capture()).WillByDefault([this] {
-        audio_captured = true;
+        audio_state.captured = true;
         return true;
       });
       ON_CALL(*audio, isCaptured()).WillByDefault([this] {
-        return audio_captured;
+        return audio_state.captured;
       });
       ON_CALL(*audio, release()).WillByDefault([this] {
-        audio_captured = false;
-        ++audio_releases;
+        audio_state.captured = false;
+        ++audio_state.releases;
       });
       ON_CALL(*persistence, load()).WillByDefault([this]() -> std::optional<std::vector<std::uint8_t>> {
         if (!stored_record.empty()) {
           return stored_record;
         }
-        return has_initial_record ? serializeState(state) : std::nullopt;
+        return db_options.has_initial_record ? serializeState(state) : std::nullopt;
       });
       ON_CALL(*persistence, store(_)).WillByDefault([this](const std::vector<std::uint8_t> &data) {
         stored_record = data;
@@ -144,7 +153,7 @@ namespace {
           return false;
         }
         stored_record.clear();
-        has_initial_record = false;
+        db_options.has_initial_record = false;
         ++clears;
         return true;
       });
@@ -167,7 +176,7 @@ namespace {
     /** @brief Start a database-backed stream on a docked closed-lid laptop and recover to the internal panel after undocking. */
     void startClosedLidDockedStreamAndRecoverToPanel(const bool panel_enumerated_while_closed = false) {
       saves_to_database = true;
-      has_initial_record = false;
+      db_options.has_initial_record = false;
       active = {{"dock"}};
       devices = {
         {.m_device_id = "dock", .m_info = EnumeratedDevice::Info {.m_primary = true}},
@@ -199,6 +208,25 @@ namespace {
       ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
       ASSERT_EQ(active, (ActiveTopology {{"panel"}}));
       ASSERT_EQ(clears, 0);
+    }
+
+    /** @brief Verify that `revertSettings()` leaves `expected_active` untouched and keeps persistence intact. */
+    void expectRevertNoOp(const ActiveTopology &expected_active) {
+      active = expected_active;
+      writes.clear();
+      EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+      EXPECT_TRUE(writes.empty());
+      EXPECT_EQ(active, expected_active);
+      EXPECT_EQ(clears, 0);
+    }
+
+    /** @brief Verify that closing the lid on the dock repairs `{dock, stream}` and clears persistence. */
+    void expectClosedLidRedockRepairsDock() {
+      devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
+      active = {{"stream"}};
+      EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+      EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+      EXPECT_EQ(clears, 1);
     }
   };
 }  // namespace
@@ -493,19 +521,10 @@ TEST_F(UndockRecovery, DatabaseBackedOpenLidRedockLeavesLayoutUntouchedUntilLidC
 
   // Reconnect the dock with the lid open: Windows restores its untouched open-lid docked layout (external-only).
   devices.push_back({.m_device_id = "dock", .m_info = EnumeratedDevice::Info {.m_primary = true}});
-  active = {{"dock"}};
-  writes.clear();
-  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_TRUE(writes.empty());
-  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
-  EXPECT_EQ(clears, 0);
+  expectRevertNoOp({{"dock"}});
 
   // Later closing the lid switches to Windows' lid-closed database key {dock, stream}, which still holds the stream layout.
-  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
-  active = {{"stream"}};
-  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
-  EXPECT_EQ(clears, 1);
+  expectClosedLidRedockRepairsDock();
 }
 
 TEST_F(UndockRecovery, DatabaseBackedSameHardwareSetOpenLidRedockRestoresExactOriginalLayout) {
@@ -531,11 +550,7 @@ TEST_F(UndockRecovery, DatabaseBackedUnexpectedStreamDisplayOnOpenLidRedockIsDea
   EXPECT_EQ(clears, 0);
 
   // Closing the lid still repairs {dock, stream} and clears persistence.
-  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
-  active = {{"stream"}};
-  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
-  EXPECT_EQ(clears, 1);
+  expectClosedLidRedockRepairsDock();
 }
 
 TEST_F(UndockRecovery, DatabaseBackedFreshStreamWhileOpenLidDockedUsesLiveLayoutAndPreservesClosedLidPending) {
@@ -571,19 +586,10 @@ TEST_F(UndockRecovery, DatabaseBackedFreshStreamWhileOpenLidDockedUsesLiveLayout
   EXPECT_EQ(active, (ActiveTopology {{"panel"}}));
   EXPECT_EQ(clears, 0);
 
-  active = {{"dock"}};
-  writes.clear();
-  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_TRUE(writes.empty());
-  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
-  EXPECT_EQ(clears, 0);
+  expectRevertNoOp({{"dock"}});
 
   // Closing the lid later still repairs the lid-closed {dock, stream} database entry.
-  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
-  active = {{"stream"}};
-  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
-  EXPECT_EQ(clears, 1);
+  expectClosedLidRedockRepairsDock();
 }
 
 TEST_F(UndockRecovery, DatabaseBackedStreamStartingBeforeClosedLidRevertRestoresOriginalLayout) {
@@ -656,11 +662,7 @@ TEST_F(UndockRecovery, DatabaseBackedMultipleHardwareSetsClearIndependently) {
   EXPECT_EQ(clears, 0);
 
   // Closing the lid on the dock repairs {dock, stream} and clears persistence.
-  devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
-  active = {{"stream"}};
-  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
-  EXPECT_EQ(clears, 1);
+  expectClosedLidRedockRepairsDock();
 }
 
 TEST_F(UndockRecovery, DatabaseBackedDeferredRecoveryHandlesErrorsAndFallbacks) {
@@ -692,9 +694,9 @@ TEST_F(UndockRecovery, DatabaseBackedDeferredRecoveryHandlesErrorsAndFallbacks) 
   // Exact match fails cleanly when setTopology fails, and again when clearing persistence fails.
   devices = {{.m_device_id = "stream"}, {.m_device_id = "dock"}};
   active = {{"stream"}};
-  fail_dock_switch = true;
+  db_options.fail_dock_switch = true;
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::SwitchingTopologyFailed);
-  fail_dock_switch = false;
+  db_options.fail_dock_switch = false;
 
   fail_clear = true;
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::PersistenceSaveFailed);
@@ -702,10 +704,10 @@ TEST_F(UndockRecovery, DatabaseBackedDeferredRecoveryHandlesErrorsAndFallbacks) 
   EXPECT_EQ(clears, 0);
 
   fail_clear = false;
-  audio_captured = true;
+  audio_state.captured = true;
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
   EXPECT_EQ(clears, 1);
-  EXPECT_EQ(audio_releases, 1);
+  EXPECT_EQ(audio_state.releases, 1);
 }
 
 TEST_F(UndockRecovery, DatabaseBackedDeferredRecoveryRejectsInvalidPendingTopologyAndUsesPrimaryFallbackOnApply) {

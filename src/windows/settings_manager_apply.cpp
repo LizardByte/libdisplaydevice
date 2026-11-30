@@ -8,6 +8,7 @@
 // system includes
 #include <algorithm>
 #include <boost/scope/scope_exit.hpp>
+#include <memory>
 
 // local includes
 #include "display_device/logging.h"
@@ -54,7 +55,7 @@ namespace display_device {
       const auto it {std::ranges::find_if(entries, [&available_devices](const auto &entry) {
         return entry.m_available_devices == available_devices;
       })};
-      return it != entries.end() ? &*it : nullptr;
+      return it != entries.end() ? std::to_address(it) : nullptr;
     }
 
     /**
@@ -125,7 +126,7 @@ namespace display_device {
         return;
       }
 
-      entries.push_back(PendingDatabaseTopology {available_devices, initial_state.m_topology, initial_state.m_primary_devices});
+      entries.emplace_back(available_devices, initial_state.m_topology, initial_state.m_primary_devices);
     }
 
     /**

@@ -341,7 +341,7 @@ namespace display_device {
         StringSet fallback_available {initial};
         fallback_available.insert(activated.begin(), activated.end());
         if (!fallback_available.empty() && !state.m_initial.m_topology.empty()) {
-          pending.push_back(PendingDatabaseTopology {std::move(fallback_available), state.m_initial.m_topology, state.m_initial.m_primary_devices});
+          pending.emplace_back(std::move(fallback_available), state.m_initial.m_topology, state.m_initial.m_primary_devices);
         }
       }
       eraseDatabaseTopologyForDevices(pending, available);
