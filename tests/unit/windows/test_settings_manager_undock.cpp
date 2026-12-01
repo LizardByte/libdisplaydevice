@@ -767,13 +767,9 @@ TEST_F(UndockRecovery, DatabaseBackedLidClosesDuringAnotherStreamPreservesClosed
   ASSERT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
   ASSERT_EQ(active, (ActiveTopology {{"stream"}}));
 
-  // Closing the lid during the open-lid stream returns Windows to the closed-lid hardware set.
+  // Closing the lid during the open-lid stream returns Windows to the closed-lid hardware set,
+  // so disconnect restores the saved closed-lid layout immediately while keeping the open-lid entry pending.
   devices.pop_back();
-  ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
-  EXPECT_EQ(clears, 0);
-
-  // Next retry restores the preserved closed-lid layout while keeping the open-lid layout pending.
   ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
   EXPECT_EQ(active, closed_lid_layout);
   EXPECT_EQ(clears, 0);
@@ -790,14 +786,10 @@ TEST_F(UndockRecovery, DatabaseBackedDifferentManualLayoutPreservesPendingEntryA
   const ActiveTopology saved_dual_layout {{"dock"}, {"second"}};
   seedPendingDualDockLayout({{"dock"}}, false);
 
-  // Starting from a different single-display layout and switching back or reverting must not erase the dual-display entry.
+  // Starting from a different single-display layout and switching back or reverting must preserve
+  // the pending dual-display entry and restore it on disconnect.
   ASSERT_EQ(manager->applySettings(makeEnsureOnlyConfig("stream")), SettingsManager::ApplyResult::Ok);
   ASSERT_EQ(manager->applySettings(makeEnsureOnlyConfig("dock")), SettingsManager::ApplyResult::Ok);
-  ASSERT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
-  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
-  EXPECT_EQ(clears, 0);
-
-  // Subsequent deferred recovery restores the original dual-display layout and clears persistence.
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
   EXPECT_EQ(active, saved_dual_layout);
   EXPECT_EQ(clears, 1);

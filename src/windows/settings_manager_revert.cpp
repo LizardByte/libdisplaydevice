@@ -240,6 +240,26 @@ namespace display_device {
     }
 
     /**
+     * @brief Check whether a deferred-only state contains a pending entry matching the currently available devices.
+     * @param state Deferred state just persisted, if any.
+     * @param dd_api Display device API used to enumerate currently available devices.
+     * @return True when `state` is deferred-only and has a pending entry for the current available hardware set.
+     */
+    bool hasMatchingPendingDatabaseTopology(
+      const std::optional<SingleDisplayConfigState> &state,
+      const WinDisplayDeviceInterface &dd_api
+    ) {
+      if (!state || !state->isDeferredDatabaseRecoveryOnly()) {
+        return false;
+      }
+
+      const auto available {win_utils::getDeviceIds(dd_api.enumAvailableDevices())};
+      return std::ranges::any_of(state->m_modified.m_pending_database_topologies, [&available](const auto &entry) {
+        return entry.m_available_devices == available;
+      });
+    }
+
+    /**
      * @brief Append the first available built-in panel not activated only for streaming.
      * @param devices Currently enumerated devices.
      * @param available Available device IDs.
@@ -768,6 +788,9 @@ namespace display_device {
 
     // Disable guards
     topology_prep_guard.set_active(false);
+    if (hasMatchingPendingDatabaseTopology(pending_state, *m_dd_api)) {
+      return revertDeferredDatabaseTopologies(m_dd_api->getCurrentTopology(), system_settings_touched);
+    }
     return RevertResult::Ok;
   }
 
