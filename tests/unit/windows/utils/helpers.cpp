@@ -27,7 +27,7 @@ std::optional<std::vector<std::string>> getAvailableDevices(const display_device
 
 std::optional<std::vector<std::uint8_t>> serializeState(const std::optional<display_device::SingleDisplayConfigState> &state) {
   if (state) {
-    if (state->m_initial.m_topology.empty() && state->m_initial.m_primary_devices.empty() && state->m_modified.m_topology.empty() && !state->m_modified.hasModifications()) {
+    if (state->m_initial.m_topology.empty() && state->m_initial.m_primary_devices.empty() && state->m_modified.m_topology.empty() && !state->m_modified.hasModifications() && state->m_modified.m_pending_database_topologies.empty() && state->m_modified.m_activated_devices.empty()) {
       return std::vector<std::uint8_t> {};
     }
 
