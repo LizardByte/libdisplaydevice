@@ -300,18 +300,14 @@ TEST_F_S(GetDisplayName, AmbiguousAliasUnresolved) {
   EXPECT_CALL(*m_layer, getDisplayIds(display_device::MacQueryType::Online))
     .Times(1)
     .WillOnce(Return(display_device::MacDisplayIdList {1, 2}));
-  EXPECT_CALL(*m_layer, getDeviceId(1))
-    .Times(1)
-    .WillOnce(Return("QualifiedId1"));
-  EXPECT_CALL(*m_layer, getDeviceId(2))
-    .Times(1)
-    .WillOnce(Return("QualifiedId2"));
-  EXPECT_CALL(*m_layer, getDeviceIdAlias(1))
-    .Times(1)
-    .WillOnce(Return("SerialId"));
-  EXPECT_CALL(*m_layer, getDeviceIdAlias(2))
-    .Times(1)
-    .WillOnce(Return("SerialId"));
+  for (const auto &[display_id, current_id] : {std::pair {1U, "QualifiedId1"}, std::pair {2U, "QualifiedId2"}}) {
+    EXPECT_CALL(*m_layer, getDeviceId(display_id))
+      .Times(1)
+      .WillOnce(Return(current_id));
+    EXPECT_CALL(*m_layer, getDeviceIdAlias(display_id))
+      .Times(1)
+      .WillOnce(Return("SerialId"));
+  }
 
   EXPECT_EQ(m_mac_dd.getDisplayName("SerialId"), "");
 }

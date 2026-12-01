@@ -94,14 +94,14 @@ namespace display_device {
       if (m_m_api->getDeviceIdAlias(display_id) != device_id) {
         continue;
       }
-      if (alias_match) {
+      if (alias_match.has_value()) {
         DD_LOG(warning) << "Device id " << device_id << " matches more than one display with the same vendor, model and serial; not resolving it.";
         return std::nullopt;
       }
       alias_match = display_id;
     }
 
-    if (alias_match && std::ranges::find(display_ids, *alias_match) == std::ranges::end(display_ids)) {
+    if (alias_match.has_value() && std::ranges::find(display_ids, *alias_match) == std::ranges::end(display_ids)) {
       return std::nullopt;
     }
     return alias_match;
