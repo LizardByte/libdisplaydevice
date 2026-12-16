@@ -491,6 +491,11 @@ namespace display_device {
       }
     }
 
+    // A display can be active without a cached entry, e.g. one cloned while the original displays are away.
+    // Its current mode is the one to keep, and the modes of a clone group can only be set together.
+    auto original_display_modes {cached_display_modes};
+    original_display_modes.insert(current_display_modes.begin(), current_display_modes.end());
+
     auto &dd_api {*m_dd_api};
     const auto try_change {[&current_display_modes, &dd_api, &guard_fn, &new_state, &system_settings_touched](const DeviceDisplayModeMap &new_modes, const auto info_preamble, const auto error_log) {
       if (current_display_modes != new_modes) {
@@ -515,7 +520,6 @@ namespace display_device {
 
     if (change_required) {
       const bool configuring_primary_devices {config.m_device_id.empty()};
-      const auto original_display_modes {cached_display_modes.empty() ? current_display_modes : cached_display_modes};
 
       if (const auto new_display_modes {win_utils::computeNewDisplayModes(config.m_resolution, config.m_refresh_rate, configuring_primary_devices, device_to_configure, additional_devices_to_configure, original_display_modes)}; !try_change(new_display_modes, "Changing display modes to:\n", "Failed to apply new configuration, because new display modes could not be set!")) {
         // Error already logged
@@ -528,7 +532,7 @@ namespace display_device {
       return true;
     }
 
-    if (might_need_to_restore && !try_change(cached_display_modes, "Changing display modes back to:\n", "Failed to restore original display modes!")) {
+    if (might_need_to_restore && !try_change(original_display_modes, "Changing display modes back to:\n", "Failed to restore original display modes!")) {
       // Error already logged
       return false;
     }
@@ -553,6 +557,10 @@ namespace display_device {
       }
     }
 
+    // Same as for the display modes, a display without a cached entry keeps its current state.
+    auto original_hdr_states {cached_hdr_states};
+    original_hdr_states.insert(current_hdr_states.begin(), current_hdr_states.end());
+
     auto &dd_api {*m_dd_api};
     const auto try_change {[&current_hdr_states, &dd_api, &guard_fn, &system_settings_touched](const HdrStateMap &new_states, const auto info_preamble, const auto error_log) {
       if (current_hdr_states != new_states) {
@@ -572,7 +580,6 @@ namespace display_device {
 
     if (change_required) {
       const bool configuring_primary_devices {config.m_device_id.empty()};
-      const auto original_hdr_states {cached_hdr_states.empty() ? current_hdr_states : cached_hdr_states};
 
       if (const auto new_hdr_states {win_utils::computeNewHdrStates(config.m_hdr_state, configuring_primary_devices, device_to_configure, additional_devices_to_configure, original_hdr_states)}; !try_change(new_hdr_states, "Changing HDR states to:\n", "Failed to apply new configuration, because new HDR states could not be set!")) {
         // Error already logged
@@ -585,7 +592,7 @@ namespace display_device {
       return true;
     }
 
-    if (might_need_to_restore && !try_change(cached_hdr_states, "Changing HDR states back to:\n", "Failed to restore original HDR states!")) {
+    if (might_need_to_restore && !try_change(original_hdr_states, "Changing HDR states back to:\n", "Failed to restore original HDR states!")) {
       // Error already logged
       return false;
     }
