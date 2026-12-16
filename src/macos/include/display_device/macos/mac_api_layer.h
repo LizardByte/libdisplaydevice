@@ -4,8 +4,16 @@
  */
 #pragma once
 
+// system includes
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+
 // local includes
+#include "display_device/types.h"
 #include "mac_api_layer_interface.h"
+#include "types.h"
 
 namespace display_device {
   /**

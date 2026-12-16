@@ -1,10 +1,8 @@
-// special ordered include of details
+// Exercise the private converters without relying on earlier includes.
 #define DD_JSON_DETAIL
-// clang-format off
-#include "display_device/json.h"
-#include "display_device/detail/json_serializer.h"
 #include "display_device/detail/json_converter.h"
-// clang-format on
+#include "display_device/detail/json_serializer.h"
+#include "display_device/json.h"
 
 // local includes
 #include "fixtures/fixtures.h"

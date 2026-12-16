@@ -7,8 +7,20 @@
 #ifdef DD_JSON_DETAIL
   // system includes
   #include <algorithm>
+  #include <chrono>
+  #include <iterator>
+  #include <limits>
+  #include <map>
   #include <nlohmann/json.hpp>
+  #include <optional>
   #include <stdexcept>
+  #include <string>
+  #include <string_view>
+  #include <type_traits>
+  #include <variant>
+
+  // local includes
+  #include "display_device/types.h"
 
   // Special versions of the NLOHMANN definitions to remove the "m_" prefix in string form ('cause I like it that way ;P)
   #define DD_JSON_TO(v1) nlohmann_json_j[#v1] = nlohmann_json_t.m_##v1;

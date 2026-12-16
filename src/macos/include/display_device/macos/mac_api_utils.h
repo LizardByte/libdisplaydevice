@@ -11,6 +11,7 @@
 #include <vector>
 
 // local includes
+#include "display_device/types.h"
 #include "types.h"
 
 /**

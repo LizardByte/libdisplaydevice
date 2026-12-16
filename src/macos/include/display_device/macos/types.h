@@ -5,6 +5,7 @@
 #pragma once
 
 // system includes
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>

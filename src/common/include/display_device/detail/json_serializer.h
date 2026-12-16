@@ -1,13 +1,15 @@
 /**
  * @file src/common/include/display_device/detail/json_serializer.h
- * @brief Declarations for private JSON serialization helpers.
+ * @brief Private JSON serializers for common display types.
+ * @details Define DD_JSON_DETAIL before including this header to enable the declarations.
  */
 #pragma once
 
-// local includes
-#include "json_serializer_details.h"
-
 #ifdef DD_JSON_DETAIL
+  // local includes
+  #include "display_device/types.h"
+  #include "json_serializer_details.h"  // IWYU pragma: export
+
 namespace display_device {
   // Enums
   DD_JSON_DECLARE_SERIALIZE_TYPE(HdrState)

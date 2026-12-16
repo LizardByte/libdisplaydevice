@@ -5,12 +5,10 @@
 // header include
 #include "display_device/macos/json.h"
 
-// special ordered include of details
+// Make the type-specific serializers visible to nlohmann::json through argument-dependent lookup.
 #define DD_JSON_DETAIL
-// clang-format off
-#include "display_device/macos/detail/json_serializer.h"
 #include "display_device/detail/json_converter.h"
-// clang-format on
+#include "display_device/macos/detail/json_serializer.h"  // IWYU pragma: keep
 
 namespace display_device {
   DD_JSON_DEFINE_CONVERTER(MacActiveTopology)

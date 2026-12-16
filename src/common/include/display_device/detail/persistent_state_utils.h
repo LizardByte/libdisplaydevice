@@ -5,11 +5,9 @@
 #pragma once
 
 // system includes
-#include <cstdint>
 #include <iterator>
 #include <optional>
 #include <string_view>
-#include <vector>
 
 // local includes
 #include "display_device/logging.h"

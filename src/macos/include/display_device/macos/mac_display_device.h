@@ -6,11 +6,15 @@
 
 // system includes
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 
 // local includes
+#include "display_device/types.h"
 #include "mac_api_layer_interface.h"
 #include "mac_display_device_interface.h"
+#include "types.h"
 
 namespace display_device {
   /**

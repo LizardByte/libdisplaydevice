@@ -6,12 +6,15 @@
 
 // system includes
 #include <memory>
+#include <string>
 
 // local includes
 #include "display_device/audio_context_interface.h"
 #include "display_device/settings_manager_interface.h"
+#include "display_device/types.h"
 #include "mac_display_device_interface.h"
 #include "persistent_state.h"
+#include "types.h"
 
 namespace display_device {
   /**

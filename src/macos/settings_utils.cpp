@@ -6,9 +6,10 @@
 #include "display_device/macos/settings_utils.h"
 
 // system includes
-#include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <optional>
+#include <string>
 #include <type_traits>
 #include <variant>
 #include <vector>

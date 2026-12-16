@@ -4,7 +4,11 @@
  */
 #pragma once
 
+// system includes
+#include <string>
+
 // local includes
+#include "display_device/types.h"
 #include "types.h"
 
 namespace display_device {

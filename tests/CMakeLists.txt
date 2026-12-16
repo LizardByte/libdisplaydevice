@@ -71,3 +71,24 @@ target_link_libraries(${TEST_BINARY}
 
 # Add the test to CTest
 gtest_discover_tests(${TEST_BINARY})
+
+# Compile each header in isolation, including the normally guarded JSON implementation.
+# Keep the private JSON dependency and definition out of the library's public interface.
+add_library(dd_test_headers INTERFACE)
+target_link_libraries(dd_test_headers INTERFACE nlohmann_json::nlohmann_json)
+target_compile_definitions(dd_test_headers INTERFACE DD_JSON_DETAIL)
+
+# Register a module with its own include root so that tests use the same paths as consumers.
+function(add_dd_header_tests module)
+    set(include_dir "${PROJECT_SOURCE_DIR}/src/${module}/include")
+    file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${include_dir}/*.h")
+    target_sources(dd_test_headers INTERFACE FILE_SET HEADERS BASE_DIRS "${include_dir}" FILES ${headers})
+endfunction()
+
+add_dd_header_tests(common)
+if(APPLE)
+    add_dd_header_tests(macos)
+endif()
+
+set_property(TARGET dd_test_headers PROPERTY VERIFY_INTERFACE_HEADER_SETS ON)
+add_dependencies(${TEST_BINARY} dd_test_headers_verify_interface_header_sets)

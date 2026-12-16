@@ -7,7 +7,10 @@
 #ifdef DD_JSON_DETAIL
   // system includes
   #include <nlohmann/json.hpp>
+  #include <optional>
   #include <stdexcept>
+  #include <string>
+  #include <utility>
 
 namespace display_device {
   // A shared "toJson" implementation. Extracted here for UTs + coverage.

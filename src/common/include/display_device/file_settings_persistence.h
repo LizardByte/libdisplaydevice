@@ -5,7 +5,10 @@
 #pragma once
 
 // system includes
+#include <cstdint>
 #include <filesystem>
+#include <optional>
+#include <vector>
 
 // local includes
 #include "settings_persistence_interface.h"

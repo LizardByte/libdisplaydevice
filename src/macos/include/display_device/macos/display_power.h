@@ -5,7 +5,9 @@
 #pragma once
 
 // system includes
+#include <chrono>
 #include <memory>
+#include <string>
 
 // local includes
 #include "display_device/display_power_interface.h"

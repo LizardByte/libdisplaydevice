@@ -4,7 +4,12 @@
  */
 #pragma once
 
+// system includes
+#include <optional>
+#include <string>
+
 // local includes
+#include "display_device/types.h"
 #include "mac_display_device_interface.h"
 #include "types.h"
 

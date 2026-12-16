@@ -4,6 +4,9 @@
  */
 #pragma once
 
+// system includes
+#include <string>
+
 // local includes
 #include "types.h"
 

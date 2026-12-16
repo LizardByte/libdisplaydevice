@@ -2,12 +2,9 @@
  * @file src/common/json_serializer.cpp
  * @brief Definitions for private JSON serialization helpers.
  */
-// special ordered include of details
+// header include
 #define DD_JSON_DETAIL
-// clang-format off
-#include "display_device/types.h"
 #include "display_device/detail/json_serializer.h"
-// clang-format on
 
 namespace display_device {
   // Enums

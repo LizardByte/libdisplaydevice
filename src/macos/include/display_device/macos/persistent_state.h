@@ -6,6 +6,7 @@
 
 // system includes
 #include <memory>
+#include <optional>
 
 // local includes
 #include "display_device/settings_persistence_interface.h"
