@@ -1,0 +1,1 @@
+add_dd_test_dir(ADDITIONAL_LIBRARIES PkgConfig::DD_SYSTEMD)

@@ -26,6 +26,17 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     option(BUILD_TESTS "Build tests" ON)
 endif()
 
+# Keep the common library usable on systems without a desktop session bus.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(LIBDISPLAYDEVICE_ENABLE_DBUS "Use sd-bus for Linux display power management when available" ON)
+    if(LIBDISPLAYDEVICE_ENABLE_DBUS)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(DD_SYSTEMD QUIET IMPORTED_TARGET libsystemd>=246)
+        endif()
+    endif()
+endif()
+
 #
 # Testing and documentation are only available if this is the main project
 #

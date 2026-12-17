@@ -1,0 +1,3 @@
+add_library(libdisplaydevice_linux display_power.cpp)
+add_library(libdisplaydevice::platform ALIAS libdisplaydevice_linux)
+target_link_libraries(libdisplaydevice_linux PRIVATE libdisplaydevice::common PkgConfig::DD_SYSTEMD)

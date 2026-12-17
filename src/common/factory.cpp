@@ -1,6 +1,6 @@
 /**
  * @file src/common/factory.cpp
- * @brief Factory helpers for unsupported platforms.
+ * @brief Fallback factories for unavailable platform features.
  */
 // local includes
 #include "display_device/factory.h"
@@ -12,9 +12,11 @@ namespace display_device {
     return nullptr;
   }
 
+  #ifndef DD_LINUX_DISPLAY_POWER
   std::unique_ptr<DisplayPowerInterface> makeDisplayPower() {
     return nullptr;
   }
+  #endif
 }  // namespace display_device
 
 #endif

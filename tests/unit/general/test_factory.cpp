@@ -30,7 +30,7 @@ TEST_S(MakeSettingsManager) {
 TEST_S(MakeDisplayPower) {
   const auto display_power {display_device::makeDisplayPower()};
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(DD_LINUX_DISPLAY_POWER)
   EXPECT_NE(display_power, nullptr);
 #else
   EXPECT_EQ(display_power, nullptr);
