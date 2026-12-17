@@ -61,6 +61,9 @@ get_property(sources GLOBAL PROPERTY DD_TEST_SOURCES)
 get_property(libraries GLOBAL PROPERTY DD_TEST_LIBRARIES)
 
 add_executable(${TEST_BINARY} ${sources})
+if(TARGET PkgConfig::DD_SYSTEMD)
+    target_compile_definitions(${TEST_BINARY} PRIVATE DD_LINUX_DISPLAY_POWER)
+endif()
 target_link_libraries(${TEST_BINARY}
         PUBLIC
         gmock_main  # if we use this we don't need our own main function
