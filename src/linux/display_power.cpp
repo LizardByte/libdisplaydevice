@@ -34,23 +34,22 @@ namespace display_device {
     [[nodiscard]] bool request(sd_bus *bus, const char *method, const char *signature, const char *types, Args... args) {
       sd_bus_message *reply {};
       const auto result {sd_bus_call_method(bus, SERVICE, PATH, SERVICE, method, nullptr, &reply, types, args...)};
-      const std::unique_ptr<sd_bus_message, decltype(&sd_bus_message_unref)> message {reply, sd_bus_message_unref};
+      const std::unique_ptr<sd_bus_message, decltype(&sd_bus_message_unref)> message {reply, &sd_bus_message_unref};
       return result >= 0 && sd_bus_message_has_signature(message.get(), signature) > 0;
     }
 
     /**
      * @brief Open an independent user bus connection with a finite method timeout.
-     * @param timeout Maximum wait for a reply.
+     * @param timeout Maximum wait for a reply, clamped to the range of microseconds.
      * @return An owned connection, or an empty handle on failure.
      */
     [[nodiscard]] Bus connectSession(const std::chrono::milliseconds timeout) {
       sd_bus *raw {};
       const auto result {sd_bus_open_user(&raw)};
-      Bus bus {raw, sd_bus_close_unref};
+      Bus bus {raw, &sd_bus_close_unref};
       // Clamp before converting to microseconds to avoid overflowing large timeouts.
       constexpr auto max_timeout {std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::microseconds::max())};
-      const auto duration {std::chrono::duration_cast<std::chrono::microseconds>(std::min(timeout, max_timeout))};
-      if (result < 0 || sd_bus_set_method_call_timeout(bus.get(), duration.count()) < 0) {
+      if (const auto duration {std::chrono::duration_cast<std::chrono::microseconds>(std::min(timeout, max_timeout))}; result < 0 || sd_bus_set_method_call_timeout(bus.get(), duration.count()) < 0) {
         bus.reset();
       }
       return bus;
