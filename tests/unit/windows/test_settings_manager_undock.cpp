@@ -43,13 +43,17 @@ namespace {
       bool fail_dock_switch {};
     };
 
+    struct DisplaySettings {
+      DeviceDisplayModeMap modes;
+      HdrStateMap hdr_states;
+    };
+
     bool saves_to_database {};
     DatabaseRecoveryOptions db_options;
     AudioState audio_state;
     int clears {};
     std::vector<std::uint8_t> stored_record;
-    DeviceDisplayModeMap current_modes;
-    HdrStateMap current_hdr_states;
+    DisplaySettings current;
     std::shared_ptr<NiceMock<MockWinDisplayDevice>> api = std::make_shared<NiceMock<MockWinDisplayDevice>>();
     std::shared_ptr<NiceMock<MockSettingsPersistence>> persistence = std::make_shared<NiceMock<MockSettingsPersistence>>();
     std::shared_ptr<NiceMock<MockAudioContext>> audio = std::make_shared<NiceMock<MockAudioContext>>();
@@ -189,34 +193,34 @@ namespace {
         {.m_device_id = "clone", .m_info = EnumeratedDevice::Info {.m_primary = true}}
       };
       // The refresh rate of the previous session is still set on "stream".
-      current_modes = {{"stream", {{2560, 1440}, {120, 1}}}, {"clone", {{2560, 1440}, {75, 1}}}};
-      current_hdr_states = {{"stream", HdrState::Disabled}, {"clone", HdrState::Disabled}};
+      current.modes = {{"stream", {{2560, 1440}, {120, 1}}}, {"clone", {{2560, 1440}, {75, 1}}}};
+      current.hdr_states = {{"stream", HdrState::Disabled}, {"clone", HdrState::Disabled}};
       init();
 
       ON_CALL(*api, getCurrentDisplayModes(_)).WillByDefault([this](const auto &) {
-        return current_modes;
+        return current.modes;
       });
       ON_CALL(*api, setDisplayModes(_)).WillByDefault([this](const DeviceDisplayModeMap &new_modes) {
-        const auto provided {[&new_modes](const auto &id) {
-          return new_modes.contains(id);
-        }};
-        if (std::ranges::any_of(active, [&provided](const auto &group) {
+        if (const auto provided {[&new_modes](const auto &id) {
+              return new_modes.contains(id);
+            }};
+            std::ranges::any_of(active, [&provided](const auto &group) {
               return std::ranges::any_of(group, provided) && !std::ranges::all_of(group, provided);
             })) {
           return false;
         }
         for (const auto &[id, mode] : new_modes) {
-          current_modes[id] = mode;
+          current.modes[id] = mode;
         }
         return true;
       });
       ON_CALL(*api, getCurrentHdrStates(_)).WillByDefault([this](const auto &) {
-        return current_hdr_states;
+        return current.hdr_states;
       });
       ON_CALL(*api, setHdrStates(_)).WillByDefault([this](const HdrStateMap &new_states) {
         for (const auto &[id, hdr_state] : new_states) {
           if (hdr_state) {
-            current_hdr_states[id] = hdr_state;
+            current.hdr_states[id] = hdr_state;
           }
         }
         return true;
@@ -907,8 +911,8 @@ TEST_F(UndockRecovery, ClonedDisplayIsConfiguredWhileRecoveryIsPending) {
   config.m_resolution = Resolution {1920, 1080};
   config.m_hdr_state = HdrState::Enabled;
   EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
-  EXPECT_EQ(current_modes, (DeviceDisplayModeMap {{"stream", {{1920, 1080}, {60, 1}}}, {"clone", {{1920, 1080}, {75, 1}}}}));
-  EXPECT_EQ(current_hdr_states, (HdrStateMap {{"stream", HdrState::Disabled}, {"clone", HdrState::Enabled}}));
+  EXPECT_EQ(current.modes, (DeviceDisplayModeMap {{"stream", {{1920, 1080}, {60, 1}}}, {"clone", {{1920, 1080}, {75, 1}}}}));
+  EXPECT_EQ(current.hdr_states, (HdrStateMap {{"stream", HdrState::Disabled}, {"clone", HdrState::Enabled}}));
 
   // The cached settings of "stream" are kept, and the current ones of "clone" are added for the revert.
   const auto saved {PersistentState {persistence}.getState()};
@@ -924,6 +928,6 @@ TEST_F(UndockRecovery, ClonedDisplayKeepsItsModeWhenCachedModesAreRestored) {
   config.m_device_id = "clone";
   config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
   EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
-  EXPECT_EQ(current_modes, (DeviceDisplayModeMap {{"stream", {{2560, 1440}, {60, 1}}}, {"clone", {{2560, 1440}, {75, 1}}}}));
-  EXPECT_EQ(current_hdr_states, (HdrStateMap {{"stream", HdrState::Disabled}, {"clone", HdrState::Disabled}}));
+  EXPECT_EQ(current.modes, (DeviceDisplayModeMap {{"stream", {{2560, 1440}, {60, 1}}}, {"clone", {{2560, 1440}, {75, 1}}}}));
+  EXPECT_EQ(current.hdr_states, (HdrStateMap {{"stream", HdrState::Disabled}, {"clone", HdrState::Disabled}}));
 }
