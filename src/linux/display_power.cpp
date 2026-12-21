@@ -61,14 +61,12 @@ namespace display_device {
       auto ready {sd_bus_is_ready(bus.get())};
       while (ready == 0) {
         const auto result {sd_bus_process(bus.get(), nullptr)};
-        const auto left {remaining()};
-        if (result < 0 || left <= 0us || (result == 0 && sd_bus_wait(bus.get(), left.count()) < 0)) {
+        if (const auto left {remaining()}; result < 0 || left <= 0us || (result == 0 && sd_bus_wait(bus.get(), left.count()) < 0)) {
           return {nullptr, &sd_bus_close_unref};
         }
         ready = sd_bus_is_ready(bus.get());
       }
-      const auto left {remaining()};
-      if (ready < 0 || left <= 0us || sd_bus_set_method_call_timeout(bus.get(), left.count()) < 0) {
+      if (const auto left {remaining()}; ready < 0 || left <= 0us || sd_bus_set_method_call_timeout(bus.get(), left.count()) < 0) {
         bus.reset();
       }
       return bus;
