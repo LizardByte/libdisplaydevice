@@ -39,17 +39,36 @@ namespace display_device {
     }
 
     /**
-     * @brief Open an independent user bus connection with a finite method timeout.
-     * @param timeout Maximum wait for a reply, clamped to the range of microseconds.
+     * @brief Establish a private connection and give the method call the remaining time.
+     * @param timeout Total wait for bus authentication, Hello and the desktop reply.
      * @return An owned connection, or an empty handle on failure.
      */
     [[nodiscard]] Bus connectSession(const std::chrono::milliseconds timeout) {
+      const auto start {std::chrono::steady_clock::now()};
       sd_bus *raw {};
-      const auto result {sd_bus_open_user(&raw)};
+      if (sd_bus_open_user(&raw) < 0) {
+        return {nullptr, &sd_bus_close_unref};
+      }
       Bus bus {raw, &sd_bus_close_unref};
       // Clamp before converting to microseconds to avoid overflowing large timeouts.
       constexpr auto max_timeout {std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::microseconds::max())};
-      if (const auto duration {std::chrono::duration_cast<std::chrono::microseconds>(std::min(timeout, max_timeout))}; result < 0 || sd_bus_set_method_call_timeout(bus.get(), duration.count()) < 0) {
+      const auto budget {std::chrono::duration_cast<std::chrono::microseconds>(std::min(timeout, max_timeout))};
+      const auto remaining {[start, budget] {
+        return budget - std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
+      }};
+
+      // sd_bus_call_method starts its timeout only after the connection is ready.
+      auto ready {sd_bus_is_ready(bus.get())};
+      while (ready == 0) {
+        const auto result {sd_bus_process(bus.get(), nullptr)};
+        const auto left {remaining()};
+        if (result < 0 || left <= 0us || (result == 0 && sd_bus_wait(bus.get(), left.count()) < 0)) {
+          return {nullptr, &sd_bus_close_unref};
+        }
+        ready = sd_bus_is_ready(bus.get());
+      }
+      const auto left {remaining()};
+      if (ready < 0 || left <= 0us || sd_bus_set_method_call_timeout(bus.get(), left.count()) < 0) {
         bus.reset();
       }
       return bus;
@@ -81,7 +100,7 @@ namespace display_device {
     public:
       /**
        * @brief Request activity on desktops supporting the optional wake method.
-       * @param timeout Maximum wait for the desktop reply.
+       * @param timeout Maximum wait for bus setup and the desktop reply together.
        * @return True if accepted. The caller still needs to check the capture target.
        */
       bool wakeDisplay(const std::string &, const std::chrono::milliseconds timeout) override {

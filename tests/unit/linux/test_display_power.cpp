@@ -1,9 +1,14 @@
 // system includes
+#include <boost/scope/scope_exit.hpp>
+#include <boost/scope/unique_fd.hpp>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <systemd/sd-bus.h>
 #include <thread>
 #include <vector>
@@ -182,4 +187,32 @@ TEST_F(LinuxDisplayPowerTest, UnresponsiveService) {
   const auto start {std::chrono::steady_clock::now()};
   EXPECT_FALSE(power().wakeDisplay("", 30ms));
   EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
+}
+
+TEST_F(LinuxDisplayPowerTest, UnresponsiveBus) {
+  // Let Linux assign a private abstract socket. Queue the connection without answering authentication.
+  const boost::scope::unique_fd listener {socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)};
+  ASSERT_GE(listener.get(), 0);
+  sockaddr_un address {};
+  address.sun_family = AF_UNIX;
+  constexpr auto offset {offsetof(sockaddr_un, sun_path)};
+  ASSERT_EQ(bind(listener.get(), reinterpret_cast<const sockaddr *>(&address), offset), 0);
+  socklen_t length {sizeof(address)};
+  ASSERT_EQ(getsockname(listener.get(), reinterpret_cast<sockaddr *>(&address), &length), 0);
+  ASSERT_GT(length, offset + 1);
+  ASSERT_EQ(listen(listener.get(), 1), 0);
+
+  constexpr auto variable {"DBUS_SESSION_BUS_ADDRESS"};
+  const std::string original {std::getenv(variable)};
+  const boost::scope::scope_exit restore {[&original] {
+    setenv(variable, original.c_str(), 1);
+  }};
+  const auto endpoint {"unix:abstract=" + std::string(address.sun_path + 1, length - offset - 1)};
+  ASSERT_EQ(setenv(variable, endpoint.c_str(), 1), 0);
+
+  const auto start {std::chrono::steady_clock::now()};
+  EXPECT_FALSE(power().wakeDisplay("DP-1", 30ms));
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
+  const boost::scope::unique_fd pending {accept(listener.get(), nullptr, nullptr)};
+  EXPECT_GE(pending.get(), 0);
 }
