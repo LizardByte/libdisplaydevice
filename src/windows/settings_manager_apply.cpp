@@ -56,7 +56,7 @@ namespace display_device {
      * @param initial_topology Topology with the original devices.
      * @return The device ID, or an empty string if the revert would not activate the device again.
      */
-    std::string takeInactivePrimary(std::string device_id, const ActiveTopology &initial_topology) {
+    std::string takeInactivePrimary(const std::string &device_id, const ActiveTopology &initial_topology) {
       return win_utils::flattenTopology(initial_topology).contains(device_id) ? device_id : std::string {};
     }
 
@@ -491,7 +491,7 @@ namespace display_device {
     if (const auto active_devices {win_utils::flattenTopology(new_state.m_modified.m_topology)}; !cached_primary_device.empty() && !active_devices.contains(cached_primary_device)) {
       // The original primary device is inactive (e.g. unplugged), so it can only be restored once it returns.
       // Until then, the device that was primary before this happened is the one to go back to.
-      pending_primary_device = takeInactivePrimary(std::move(cached_primary_device), new_state.m_initial.m_topology);
+      pending_primary_device = takeInactivePrimary(cached_primary_device, new_state.m_initial.m_topology);
       cached_primary_device = cached_interim_device;
       if (!active_devices.contains(cached_primary_device)) {
         cached_primary_device.clear();
