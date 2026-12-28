@@ -179,11 +179,12 @@ namespace display_device {
      * @brief Check whether all the devices of a topology are unavailable.
      * @param topology Topology to check.
      * @param devices Currently enumerated devices.
-     * @return True if none of the topology's devices are available.
+     * @return True if the topology has devices and none of them are available.
      */
     bool isTopologyUnavailable(const ActiveTopology &topology, const EnumeratedDeviceList &devices) {
       const auto available {win_utils::getDeviceIds(devices)};
-      return std::ranges::none_of(win_utils::flattenTopology(topology), [&available](const auto &device_id) {
+      const auto device_ids {win_utils::flattenTopology(topology)};
+      return !device_ids.empty() && std::ranges::none_of(device_ids, [&available](const auto &device_id) {
         return available.contains(device_id);
       });
     }

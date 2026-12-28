@@ -1089,3 +1089,16 @@ TEST_F(UndockRecovery, StreamDisplayStaysStreamOnlyAfterSessionWithoutIt) {
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
   EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"panel", "other"}));
 }
+
+TEST_F(UndockRecovery, EmptyInitialTopologyIsNotTakenForAbsentDisplays) {
+  // E.g. a damaged state file. There are no original displays to wait for.
+  state.m_initial = {};
+  devices = {{.m_device_id = "stream", .m_info = EnumeratedDevice::Info {.m_primary = true}}};
+  init();
+
+  SingleDisplayConfiguration config;
+  config.m_device_id = "stream";
+  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::DevicePrepFailed);
+  EXPECT_TRUE(stored_record.empty());
+}
