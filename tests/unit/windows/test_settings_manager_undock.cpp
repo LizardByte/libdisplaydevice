@@ -180,9 +180,32 @@ namespace {
     }
 
     /**
+     * @brief Check display modes against the rules Windows has for clone groups.
+     * @param modes Display modes about to be set.
+     * @return True if every clone group is either left out, or provided as a whole and with a single resolution.
+     */
+    [[nodiscard]] bool canSetModes(const DeviceDisplayModeMap &modes) const {
+      return std::ranges::all_of(active, [&modes](const auto &group) {
+        const auto provided {[&modes](const auto &id) {
+          return modes.contains(id);
+        }};
+        if (std::ranges::none_of(group, provided)) {
+          return true;
+        }
+        if (!std::ranges::all_of(group, provided)) {
+          return false;
+        }
+        return std::ranges::all_of(group, [&modes, &group](const auto &id) {
+          return modes.at(id).m_resolution == modes.at(group.front()).m_resolution;
+        });
+      });
+    }
+
+    /**
      * @brief Start with the dock away and "clone" cloned to "stream" after the cached settings of "stream" were saved.
      *
-     * The display modes and HDR states are kept between calls. Like Windows, the modes of a clone group are only set together.
+     * The display modes and HDR states are kept between calls. Like Windows, the modes of a clone group are only set together
+     * and with a single resolution.
      */
     void initPendingCloneGroup() {
       state.m_modified.m_original_modes = {{"stream", {{2560, 1440}, {60, 1}}}};
@@ -201,12 +224,7 @@ namespace {
         return current.modes;
       });
       ON_CALL(*api, setDisplayModes(_)).WillByDefault([this](const DeviceDisplayModeMap &new_modes) {
-        if (const auto provided {[&new_modes](const auto &id) {
-              return new_modes.contains(id);
-            }};
-            std::ranges::any_of(active, [&provided](const auto &group) {
-              return std::ranges::any_of(group, provided) && !std::ranges::all_of(group, provided);
-            })) {
+        if (!canSetModes(new_modes)) {
           return false;
         }
         for (const auto &[id, mode] : new_modes) {
@@ -930,4 +948,41 @@ TEST_F(UndockRecovery, ClonedDisplayKeepsItsModeWhenCachedModesAreRestored) {
   EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
   EXPECT_EQ(current.modes, (DeviceDisplayModeMap {{"stream", {{2560, 1440}, {60, 1}}}, {"clone", {{2560, 1440}, {75, 1}}}}));
   EXPECT_EQ(current.hdr_states, (HdrStateMap {{"stream", HdrState::Disabled}, {"clone", HdrState::Disabled}}));
+}
+
+TEST_F(UndockRecovery, ClonedDisplayIsSavedWithTheResolutionOfItsGroup) {
+  initPendingCloneGroup();
+  // Both displays were set to another resolution after the settings of "stream" were saved.
+  current.modes = {{"stream", {{1920, 1080}, {120, 1}}}, {"clone", {{1920, 1080}, {75, 1}}}};
+  const DeviceDisplayModeMap original_modes {{"stream", {{2560, 1440}, {60, 1}}}, {"clone", {{2560, 1440}, {75, 1}}}};
+
+  SingleDisplayConfiguration config;
+  config.m_device_id = "clone";
+  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
+  config.m_resolution = Resolution {1280, 720};
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(current.modes, (DeviceDisplayModeMap {{"stream", {{1280, 720}, {60, 1}}}, {"clone", {{1280, 720}, {75, 1}}}}));
+
+  // A clone group has one resolution, so "clone" is saved with the cached one of "stream" and its own refresh rate.
+  const auto saved {PersistentState {persistence}.getState()};
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->m_modified.m_original_modes, original_modes);
+
+  // The dock returns. The saved modes can be set, so the revert gets as far as the original layout.
+  devices.push_back({.m_device_id = "dock"});
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(current.modes, original_modes);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
+
+TEST_F(UndockRecovery, ClonedDisplayFollowsItsGroupWhenCachedModesAreRestored) {
+  initPendingCloneGroup();
+  current.modes = {{"stream", {{1920, 1080}, {120, 1}}}, {"clone", {{1920, 1080}, {75, 1}}}};
+
+  SingleDisplayConfiguration config;
+  config.m_device_id = "clone";
+  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(current.modes, (DeviceDisplayModeMap {{"stream", {{2560, 1440}, {60, 1}}}, {"clone", {{2560, 1440}, {75, 1}}}}));
 }

@@ -213,6 +213,33 @@ namespace display_device {
     bool isTopologyChangeBlocked(const bool change_is_needed, const bool is_cached, const ActiveTopology &initial_topology, const EnumeratedDeviceList &devices) {
       return change_is_needed && is_cached && isTopologyUnavailable(initial_topology, devices);
     }
+
+    /**
+     * @brief Fill missing modes without assigning two resolutions to one clone group.
+     * @param topology Active display groups.
+     * @param cached Original modes of active displays from the previous session.
+     * @param current Live modes of the active displays.
+     * @return Original modes with a shared clone resolution and per-display refresh rates.
+     */
+    DeviceDisplayModeMap mergeOriginalModes(const ActiveTopology &topology, const DeviceDisplayModeMap &cached, const DeviceDisplayModeMap &current) {
+      auto modes {cached};
+      modes.insert(current.begin(), current.end());
+      for (const auto &group : topology) {
+        const auto saved {std::ranges::find_if(group, [&cached](const auto &id) {
+          return cached.contains(id);
+        })};
+        if (saved == group.end()) {
+          continue;
+        }
+
+        for (const auto &id : group) {
+          if (const auto mode {modes.find(id)}; mode != modes.end() && !cached.contains(id)) {
+            mode->second.m_resolution = cached.at(*saved).m_resolution;
+          }
+        }
+      }
+      return modes;
+    }
   }  // namespace
 
   SettingsManager::ApplyResult SettingsManager::applySettings(const SingleDisplayConfiguration &config) {
@@ -492,9 +519,8 @@ namespace display_device {
     }
 
     // A display can be active without a cached entry, e.g. one cloned while the original displays are away.
-    // Its current mode is the one to keep, and the modes of a clone group can only be set together.
-    auto original_display_modes {cached_display_modes};
-    original_display_modes.insert(current_display_modes.begin(), current_display_modes.end());
+    // Its current mode is the one to keep, and the modes of a clone group can only be set together and with one resolution.
+    const auto original_display_modes {mergeOriginalModes(new_state.m_modified.m_topology, cached_display_modes, current_display_modes)};
 
     auto &dd_api {*m_dd_api};
     const auto try_change {[&current_display_modes, &dd_api, &guard_fn, &new_state, &system_settings_touched](const DeviceDisplayModeMap &new_modes, const auto info_preamble, const auto error_log) {
