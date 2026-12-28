@@ -163,7 +163,7 @@ namespace display_device {
       std::string m_interim_primary_device {};  ///< Primary device to restore while the original one is unavailable.
       std::vector<PendingDatabaseTopology> m_pending_database_topologies {};  ///< Original database topologies awaiting restoration for their hardware sets.
       StringSet m_activated_devices {};  ///< Stream-only devices excluded when pending topology recovery runs later.
-      StringSet m_adopted_devices {};  ///< Devices found active when the current topology replaced the unavailable initial one as a base. They are not stream-only.
+      StringSet m_adopted_devices {};  ///< Active devices that no session has activated, so they are not stream-only.
 
       /**
        * @brief Check if the changed topology has any other modifications.
