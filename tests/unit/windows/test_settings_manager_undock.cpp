@@ -201,6 +201,16 @@ namespace {
       });
     }
 
+    /** @brief Start with the dock away and "other" enabled next to "stream" since the previous session. */
+    void initPendingWithUnrelatedOutput() {
+      active = {{"stream"}, {"other"}};
+      devices = {
+        {.m_device_id = "stream", .m_info = EnumeratedDevice::Info {.m_primary = true}},
+        {.m_device_id = "other", .m_info = EnumeratedDevice::Info {.m_primary = false}}
+      };
+      init();
+    }
+
     /**
      * @brief Start with the dock away and "clone" cloned to "stream" after the cached settings of "stream" were saved.
      *
@@ -985,4 +995,40 @@ TEST_F(UndockRecovery, ClonedDisplayFollowsItsGroupWhenCachedModesAreRestored) {
   config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
   EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
   EXPECT_EQ(current.modes, (DeviceDisplayModeMap {{"stream", {{2560, 1440}, {60, 1}}}, {"clone", {{2560, 1440}, {75, 1}}}}));
+}
+
+TEST_F(UndockRecovery, PendingApplyPreservesUnrelatedActiveOutput) {
+  initPendingWithUnrelatedOutput();
+
+  SingleDisplayConfiguration config;
+  config.m_device_id = "stream";
+  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
+
+  // The lid opens. Only "stream" is taken for a display of the session.
+  openLid();
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"panel", "other"}));
+}
+
+TEST_F(UndockRecovery, UnrelatedActiveOutputIsRememberedAcrossSessions) {
+  initPendingWithUnrelatedOutput();
+  ON_CALL(*api, setDisplayModes(_)).WillByDefault(Return(true));
+
+  // The second session finds "other" in the modified topology of the first one.
+  SingleDisplayConfiguration config;
+  config.m_device_id = "stream";
+  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
+  config.m_resolution = Resolution {1920, 1080};
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
+  const auto saved {PersistentState {persistence}.getState()};
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(win_utils::flattenTopology(saved->m_modified.m_topology), (StringSet {"stream", "other"}));
+  EXPECT_EQ(saved->m_modified.m_adopted_devices, (StringSet {"other"}));
+
+  // The lid opens. The modes are reverted first, and "other" is still known not to belong to the session.
+  openLid();
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"panel", "other"}));
 }
