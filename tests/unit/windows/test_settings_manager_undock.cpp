@@ -1057,3 +1057,35 @@ TEST_F(UndockRecovery, SettingsOfDisplayTurnedOffWhileRecoveryIsPendingAreDroppe
   EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
   EXPECT_EQ(clears, 1);
 }
+
+TEST_F(UndockRecovery, StreamDisplayStaysStreamOnlyAfterSessionWithoutIt) {
+  // The stream display is still attached, but it is turned off and another display was enabled in its place.
+  active = {{"other"}};
+  devices = {{.m_device_id = "stream"}, {.m_device_id = "other", .m_info = EnumeratedDevice::Info {.m_primary = true}}};
+  init();
+
+  SingleDisplayConfiguration config;
+  config.m_device_id = "other";
+  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::VerifyOnly;
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
+  auto saved {PersistentState {persistence}.getState()};
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->m_modified.m_activated_devices, (StringSet {"stream"}));
+  EXPECT_EQ(saved->m_modified.m_adopted_devices, (StringSet {"other"}));
+
+  // The stream display is on again for the next session.
+  active = {{"stream"}, {"other"}};
+  devices.front().m_info = EnumeratedDevice::Info {.m_primary = false};
+  config.m_device_id = "stream";
+  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
+  saved = PersistentState {persistence}.getState();
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->m_modified.m_activated_devices, (StringSet {"stream"}));
+  EXPECT_EQ(saved->m_modified.m_adopted_devices, (StringSet {"other"}));
+
+  // The lid opens. Only "stream" is taken for a display of the session.
+  openLid();
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"panel", "other"}));
+}
