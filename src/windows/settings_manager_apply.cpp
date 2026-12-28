@@ -28,21 +28,36 @@ namespace display_device {
      * @brief Split off the cached entries of devices that are not part of the topology being applied.
      *
      * Such devices, for example an unplugged display, cannot be restored now, so their entries must be carried over untouched.
+     * Only an original device is activated again by the revert, so the entries of any other inactive device are dropped.
      * @param entries Cached per-device entries. The entries of inactive devices are removed.
      * @param active Device IDs of the topology being applied.
-     * @return The removed entries.
+     * @param initial_topology Topology with the original devices.
+     * @return The removed entries of the original devices.
      */
     template<class Entries>
-    Entries takeInactive(Entries &entries, const StringSet &active) {
+    Entries takeInactive(Entries &entries, const StringSet &active, const ActiveTopology &initial_topology) {
+      const auto original {win_utils::flattenTopology(initial_topology)};
       Entries inactive;
-      std::erase_if(entries, [&active, &inactive](const auto &entry) {
+      std::erase_if(entries, [&active, &original, &inactive](const auto &entry) {
         if (active.contains(entry.first)) {
           return false;
         }
-        inactive.insert(entry);
+        if (original.contains(entry.first)) {
+          inactive.insert(entry);
+        }
         return true;
       });
       return inactive;
+    }
+
+    /**
+     * @brief Get the inactive primary device to carry over, which only an original device can be.
+     * @param device_id Cached primary device that is not part of the topology being applied.
+     * @param initial_topology Topology with the original devices.
+     * @return The device ID, or an empty string if the revert would not activate the device again.
+     */
+    std::string takeInactivePrimary(std::string device_id, const ActiveTopology &initial_topology) {
+      return win_utils::flattenTopology(initial_topology).contains(device_id) ? device_id : std::string {};
     }
 
     /**
@@ -468,7 +483,7 @@ namespace display_device {
     if (const auto active_devices {win_utils::flattenTopology(new_state.m_modified.m_topology)}; !cached_primary_device.empty() && !active_devices.contains(cached_primary_device)) {
       // The original primary device is inactive (e.g. unplugged), so it can only be restored once it returns.
       // Until then, the device that was primary before this happened is the one to go back to.
-      pending_primary_device = std::move(cached_primary_device);
+      pending_primary_device = takeInactivePrimary(std::move(cached_primary_device), new_state.m_initial.m_topology);
       cached_primary_device = cached_interim_device;
       if (!active_devices.contains(cached_primary_device)) {
         cached_primary_device.clear();
@@ -534,7 +549,7 @@ namespace display_device {
   bool SettingsManager::prepareDisplayModes(const SingleDisplayConfiguration &config, const std::string &device_to_configure, const StringSet &additional_devices_to_configure, DdGuardFn &guard_fn, SingleDisplayConfigState &new_state, bool &system_settings_touched) {
     const auto &cached_state {m_persistence_state->getState()};
     auto cached_display_modes {cached_state ? cached_state->m_modified.m_original_modes : DeviceDisplayModeMap {}};
-    const auto pending_display_modes {takeInactive(cached_display_modes, win_utils::flattenTopology(new_state.m_modified.m_topology))};
+    const auto pending_display_modes {takeInactive(cached_display_modes, win_utils::flattenTopology(new_state.m_modified.m_topology), new_state.m_initial.m_topology)};
     const bool change_required {config.m_resolution || config.m_refresh_rate};
     const bool might_need_to_restore {!cached_display_modes.empty()};
 
@@ -599,7 +614,7 @@ namespace display_device {
   [[nodiscard]] bool SettingsManager::prepareHdrStates(const SingleDisplayConfiguration &config, const std::string &device_to_configure, const StringSet &additional_devices_to_configure, DdGuardFn &guard_fn, SingleDisplayConfigState &new_state, bool &system_settings_touched) {
     const auto &cached_state {m_persistence_state->getState()};
     auto cached_hdr_states {cached_state ? cached_state->m_modified.m_original_hdr_states : HdrStateMap {}};
-    const auto pending_hdr_states {takeInactive(cached_hdr_states, win_utils::flattenTopology(new_state.m_modified.m_topology))};
+    const auto pending_hdr_states {takeInactive(cached_hdr_states, win_utils::flattenTopology(new_state.m_modified.m_topology), new_state.m_initial.m_topology)};
     const bool change_required {config.m_hdr_state};
     const bool might_need_to_restore {!cached_hdr_states.empty()};
 

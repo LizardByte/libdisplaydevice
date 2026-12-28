@@ -1032,3 +1032,28 @@ TEST_F(UndockRecovery, UnrelatedActiveOutputIsRememberedAcrossSessions) {
   EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
   EXPECT_EQ(win_utils::flattenTopology(active), (StringSet {"panel", "other"}));
 }
+
+TEST_F(UndockRecovery, SettingsOfDisplayTurnedOffWhileRecoveryIsPendingAreDropped) {
+  // The previous session saved the settings of "other". It was turned off since then, with no revert in between.
+  const DisplayMode current_mode {{1280, 720}, {30, 1}};
+  state.m_modified = {{{"stream"}, {"other"}}, {{"stream", current_mode}, {"other", current_mode}}, {{"other", HdrState::Disabled}}, "other"};
+  state.m_modified.m_adopted_devices = {"other"};
+  initPendingWithUnrelatedOutput();
+  active = {{"stream"}};
+
+  SingleDisplayConfiguration config;
+  config.m_device_id = "stream";
+  config.m_device_prep = SingleDisplayConfiguration::DevicePreparation::EnsureActive;
+  EXPECT_EQ(manager->applySettings(config), SettingsManager::ApplyResult::Ok);
+
+  // "other" is not an original display, so no revert would turn it on again to restore its settings.
+  const auto saved {PersistentState {persistence}.getState()};
+  ASSERT_TRUE(saved);
+  EXPECT_FALSE(saved->m_modified.hasModifications());
+
+  // The dock returns. Nothing is left that would need the inactive display.
+  devices.push_back({.m_device_id = "dock"});
+  EXPECT_EQ(manager->revertSettings(), SettingsManager::RevertResult::Ok);
+  EXPECT_EQ(active, (ActiveTopology {{"dock"}}));
+  EXPECT_EQ(clears, 1);
+}
