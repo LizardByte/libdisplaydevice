@@ -28,21 +28,36 @@ namespace display_device {
      * @brief Split off the cached entries of devices that are not part of the topology being applied.
      *
      * Such devices, for example an unplugged display, cannot be restored now, so their entries must be carried over untouched.
+     * Only an original device is activated again by the revert, so the entries of any other inactive device are dropped.
      * @param entries Cached per-device entries. The entries of inactive devices are removed.
      * @param active Device IDs of the topology being applied.
-     * @return The removed entries.
+     * @param initial_topology Topology with the original devices.
+     * @return The removed entries of the original devices.
      */
     template<class Entries>
-    Entries takeInactive(Entries &entries, const StringSet &active) {
+    Entries takeInactive(Entries &entries, const StringSet &active, const ActiveTopology &initial_topology) {
+      const auto original {win_utils::flattenTopology(initial_topology)};
       Entries inactive;
-      std::erase_if(entries, [&active, &inactive](const auto &entry) {
+      std::erase_if(entries, [&active, &original, &inactive](const auto &entry) {
         if (active.contains(entry.first)) {
           return false;
         }
-        inactive.insert(entry);
+        if (original.contains(entry.first)) {
+          inactive.insert(entry);
+        }
         return true;
       });
       return inactive;
+    }
+
+    /**
+     * @brief Get the inactive primary device to carry over, which only an original device can be.
+     * @param device_id Cached primary device that is not part of the topology being applied.
+     * @param initial_topology Topology with the original devices.
+     * @return The device ID, or an empty string if the revert would not activate the device again.
+     */
+    std::string takeInactivePrimary(const std::string &device_id, const ActiveTopology &initial_topology) {
+      return win_utils::flattenTopology(initial_topology).contains(device_id) ? device_id : std::string {};
     }
 
     /**
@@ -158,6 +173,123 @@ namespace display_device {
 
       modified.m_pending_database_topologies = cached_state->m_modified.m_pending_database_topologies;
       modified.m_activated_devices = cached_state->m_modified.m_activated_devices;
+    }
+
+    /**
+     * @brief Check whether all the devices of a topology are unavailable.
+     * @param topology Topology to check.
+     * @param devices Currently enumerated devices.
+     * @return True if the topology has devices and none of them are available.
+     */
+    bool isTopologyUnavailable(const ActiveTopology &topology, const EnumeratedDeviceList &devices) {
+      const auto available {win_utils::getDeviceIds(devices)};
+      const auto device_ids {win_utils::flattenTopology(topology)};
+      return !device_ids.empty() && std::ranges::none_of(device_ids, [&available](const auto &device_id) {
+        return available.contains(device_id);
+      });
+    }
+
+    /**
+     * @brief Get the initial state to use as a base for the new topology, without the unavailable devices.
+     *
+     * The cached initial state cannot be used as a base when all of its devices are gone (e.g. the original displays
+     * are behind a KVM switch or powered off). It is still kept for the revert once they return, but until then
+     * the current topology has to be the base, the same as if there was no cached state.
+     * @param initial_state Initial state that will be persisted.
+     * @param is_cached Whether the initial state comes from a previous session.
+     * @param topology_before_changes Currently active topology.
+     * @param devices Currently enumerated devices.
+     * @return Stripped initial state to base the new topology on, or empty optional if there is nothing to base it on.
+     */
+    std::optional<SingleDisplayConfigState::Initial> computeBaseInitialState(const SingleDisplayConfigState::Initial &initial_state, const bool is_cached, const ActiveTopology &topology_before_changes, const EnumeratedDeviceList &devices) {
+      if (!is_cached || !isTopologyUnavailable(initial_state.m_topology, devices)) {
+        // In case some devices are no longer available in the system, we could try to strip them from the initial state
+        // and hope that we are still "safe" to make further changes (to be determined by computeNewTopologyAndMetadata call).
+        return win_utils::stripInitialState(initial_state, devices);
+      }
+
+      DD_LOG(warning) << "None of the devices from the initial topology are available. Will use the current topology as a base until they return:\n"
+                      << "  - initial topology: " << toJson(initial_state.m_topology, JSON_COMPACT) << "\n"
+                      << "  - current topology: " << toJson(topology_before_changes, JSON_COMPACT);
+      const auto current_state {win_utils::computeInitialState(std::nullopt, topology_before_changes, devices)};
+      return current_state ? win_utils::stripInitialState(*current_state, devices) : std::nullopt;
+    }
+
+    /**
+     * @brief Check whether a topology change has to be refused because the original devices are away.
+     *
+     * The cached initial state still describes the absent layout, so there would be nothing to restore
+     * the currently active topology from once it is changed.
+     * @param change_is_needed Whether the new topology differs from the active one.
+     * @param is_cached Whether the initial state comes from a previous session.
+     * @param initial_topology Topology of the initial state that will be persisted.
+     * @param devices Currently enumerated devices.
+     * @return True if the topology must not be changed.
+     */
+    bool isTopologyChangeBlocked(const bool change_is_needed, const bool is_cached, const ActiveTopology &initial_topology, const EnumeratedDeviceList &devices) {
+      return change_is_needed && is_cached && isTopologyUnavailable(initial_topology, devices);
+    }
+
+    /**
+     * @brief Tell the stream-only devices from the other ones, in case the current topology is used as the base.
+     *
+     * While all the original devices are away, the modified topology is the current one. It can include a display
+     * that was enabled outside of a session, which must not be taken for a stream-only display once the recovery runs.
+     * It can also lack a stream-only display of the previous modified topology, which must still be taken for one.
+     * @param cached_state Persisted state currently loaded, if any.
+     * @param topology_before_changes Currently active topology.
+     * @param devices Currently enumerated devices.
+     * @param new_state State that will be persisted. Nothing is changed if the current topology is not the base.
+     */
+    void sortOutStreamOnlyDevices(const std::optional<SingleDisplayConfigState> &cached_state, const ActiveTopology &topology_before_changes, const EnumeratedDeviceList &devices, SingleDisplayConfigState &new_state) {
+      if (!cached_state || !isTopologyUnavailable(new_state.m_initial.m_topology, devices)) {
+        return;
+      }
+
+      const auto &previous {cached_state->m_modified};
+      const auto previous_ids {win_utils::flattenTopology(previous.m_topology)};
+      const auto current_ids {win_utils::flattenTopology(topology_before_changes)};
+      for (const auto &id : current_ids) {
+        // A device adopted earlier is a part of the previous modified topology by now.
+        if (previous.m_adopted_devices.contains(id) || (!previous_ids.contains(id) && !previous.m_activated_devices.contains(id))) {
+          new_state.m_modified.m_adopted_devices.insert(id);
+        }
+      }
+
+      const auto initial_ids {win_utils::flattenTopology(new_state.m_initial.m_topology)};
+      for (const auto &id : previous_ids) {
+        // Once inactive, a stream-only device is no longer implied by the modified topology.
+        if (!current_ids.contains(id) && !initial_ids.contains(id) && !previous.m_adopted_devices.contains(id)) {
+          new_state.m_modified.m_activated_devices.insert(id);
+        }
+      }
+    }
+
+    /**
+     * @brief Fill missing modes without assigning two resolutions to one clone group.
+     * @param topology Active display groups.
+     * @param cached Original modes of active displays from the previous session.
+     * @param current Live modes of the active displays.
+     * @return Original modes with a shared clone resolution and per-display refresh rates.
+     */
+    DeviceDisplayModeMap mergeOriginalModes(const ActiveTopology &topology, const DeviceDisplayModeMap &cached, const DeviceDisplayModeMap &current) {
+      auto modes {cached};
+      modes.insert(current.begin(), current.end());
+      for (const auto &group : topology) {
+        const auto saved {std::ranges::find_if(group, [&cached](const auto &id) {
+          return cached.contains(id);
+        })};
+        if (saved == group.end()) {
+          continue;
+        }
+
+        for (const auto &id : group) {
+          if (const auto mode {modes.find(id)}; mode != modes.end() && !cached.contains(id)) {
+            mode->second.m_resolution = cached.at(*saved).m_resolution;
+          }
+        }
+      }
+      return modes;
     }
   }  // namespace
 
@@ -286,9 +418,8 @@ namespace display_device {
     SingleDisplayConfigState new_state {*new_initial_state};
     carryForwardDatabaseRecoveryState(cached_state, new_state.m_modified);
 
-    // In case some devices are no longer available in the system, we could try to strip them from the initial state
-    // and hope that we are still "safe" to make further changes (to be determined by computeNewTopologyAndMetadata call below).
-    const auto stripped_initial_state {win_utils::stripInitialState(new_state.m_initial, devices)};
+    // The new topology is based on the initial state, which is the current topology if the cached one is of no use.
+    const auto stripped_initial_state {computeBaseInitialState(new_state.m_initial, cached_state.has_value(), topology_before_changes, devices)};
     if (!stripped_initial_state) {
       // Error already logged
       return std::nullopt;
@@ -305,6 +436,11 @@ namespace display_device {
     // have to validate that the device exists, but it doesn't hurt to double-check it in all cases.
     if (!win_utils::flattenTopology(new_topology).contains(device_to_configure)) {
       DD_LOG(error) << "Device " << toJson(device_to_configure, JSON_COMPACT) << " is not active!";
+      return std::nullopt;
+    }
+
+    if (isTopologyChangeBlocked(change_is_needed, cached_state.has_value(), new_state.m_initial.m_topology, devices)) {
+      DD_LOG(error) << "Cannot switch display topology while all original devices are unavailable!";
       return std::nullopt;
     }
 
@@ -343,6 +479,7 @@ namespace display_device {
     }
 
     new_state.m_modified.m_topology = new_topology;
+    sortOutStreamOnlyDevices(cached_state, topology_before_changes, devices, new_state);
     return std::make_tuple(new_state, device_to_configure, additional_devices_to_configure);
   }
 
@@ -354,7 +491,7 @@ namespace display_device {
     if (const auto active_devices {win_utils::flattenTopology(new_state.m_modified.m_topology)}; !cached_primary_device.empty() && !active_devices.contains(cached_primary_device)) {
       // The original primary device is inactive (e.g. unplugged), so it can only be restored once it returns.
       // Until then, the device that was primary before this happened is the one to go back to.
-      pending_primary_device = std::move(cached_primary_device);
+      pending_primary_device = takeInactivePrimary(cached_primary_device, new_state.m_initial.m_topology);
       cached_primary_device = cached_interim_device;
       if (!active_devices.contains(cached_primary_device)) {
         cached_primary_device.clear();
@@ -420,7 +557,7 @@ namespace display_device {
   bool SettingsManager::prepareDisplayModes(const SingleDisplayConfiguration &config, const std::string &device_to_configure, const StringSet &additional_devices_to_configure, DdGuardFn &guard_fn, SingleDisplayConfigState &new_state, bool &system_settings_touched) {
     const auto &cached_state {m_persistence_state->getState()};
     auto cached_display_modes {cached_state ? cached_state->m_modified.m_original_modes : DeviceDisplayModeMap {}};
-    const auto pending_display_modes {takeInactive(cached_display_modes, win_utils::flattenTopology(new_state.m_modified.m_topology))};
+    const auto pending_display_modes {takeInactive(cached_display_modes, win_utils::flattenTopology(new_state.m_modified.m_topology), new_state.m_initial.m_topology)};
     const bool change_required {config.m_resolution || config.m_refresh_rate};
     const bool might_need_to_restore {!cached_display_modes.empty()};
 
@@ -432,6 +569,10 @@ namespace display_device {
         return false;
       }
     }
+
+    // A display can be active without a cached entry, e.g. one cloned while the original displays are away.
+    // Its current mode is the one to keep, and the modes of a clone group can only be set together and with one resolution.
+    const auto original_display_modes {mergeOriginalModes(new_state.m_modified.m_topology, cached_display_modes, current_display_modes)};
 
     auto &dd_api {*m_dd_api};
     const auto try_change {[&current_display_modes, &dd_api, &guard_fn, &new_state, &system_settings_touched](const DeviceDisplayModeMap &new_modes, const auto info_preamble, const auto error_log) {
@@ -457,7 +598,6 @@ namespace display_device {
 
     if (change_required) {
       const bool configuring_primary_devices {config.m_device_id.empty()};
-      const auto original_display_modes {cached_display_modes.empty() ? current_display_modes : cached_display_modes};
 
       if (const auto new_display_modes {win_utils::computeNewDisplayModes(config.m_resolution, config.m_refresh_rate, configuring_primary_devices, device_to_configure, additional_devices_to_configure, original_display_modes)}; !try_change(new_display_modes, "Changing display modes to:\n", "Failed to apply new configuration, because new display modes could not be set!")) {
         // Error already logged
@@ -470,7 +610,7 @@ namespace display_device {
       return true;
     }
 
-    if (might_need_to_restore && !try_change(cached_display_modes, "Changing display modes back to:\n", "Failed to restore original display modes!")) {
+    if (might_need_to_restore && !try_change(original_display_modes, "Changing display modes back to:\n", "Failed to restore original display modes!")) {
       // Error already logged
       return false;
     }
@@ -482,7 +622,7 @@ namespace display_device {
   [[nodiscard]] bool SettingsManager::prepareHdrStates(const SingleDisplayConfiguration &config, const std::string &device_to_configure, const StringSet &additional_devices_to_configure, DdGuardFn &guard_fn, SingleDisplayConfigState &new_state, bool &system_settings_touched) {
     const auto &cached_state {m_persistence_state->getState()};
     auto cached_hdr_states {cached_state ? cached_state->m_modified.m_original_hdr_states : HdrStateMap {}};
-    const auto pending_hdr_states {takeInactive(cached_hdr_states, win_utils::flattenTopology(new_state.m_modified.m_topology))};
+    const auto pending_hdr_states {takeInactive(cached_hdr_states, win_utils::flattenTopology(new_state.m_modified.m_topology), new_state.m_initial.m_topology)};
     const bool change_required {config.m_hdr_state};
     const bool might_need_to_restore {!cached_hdr_states.empty()};
 
@@ -494,6 +634,10 @@ namespace display_device {
         return false;
       }
     }
+
+    // Same as for the display modes, a display without a cached entry keeps its current state.
+    auto original_hdr_states {cached_hdr_states};
+    original_hdr_states.insert(current_hdr_states.begin(), current_hdr_states.end());
 
     auto &dd_api {*m_dd_api};
     const auto try_change {[&current_hdr_states, &dd_api, &guard_fn, &system_settings_touched](const HdrStateMap &new_states, const auto info_preamble, const auto error_log) {
@@ -514,7 +658,6 @@ namespace display_device {
 
     if (change_required) {
       const bool configuring_primary_devices {config.m_device_id.empty()};
-      const auto original_hdr_states {cached_hdr_states.empty() ? current_hdr_states : cached_hdr_states};
 
       if (const auto new_hdr_states {win_utils::computeNewHdrStates(config.m_hdr_state, configuring_primary_devices, device_to_configure, additional_devices_to_configure, original_hdr_states)}; !try_change(new_hdr_states, "Changing HDR states to:\n", "Failed to apply new configuration, because new HDR states could not be set!")) {
         // Error already logged
@@ -527,7 +670,7 @@ namespace display_device {
       return true;
     }
 
-    if (might_need_to_restore && !try_change(cached_hdr_states, "Changing HDR states back to:\n", "Failed to restore original HDR states!")) {
+    if (might_need_to_restore && !try_change(original_hdr_states, "Changing HDR states back to:\n", "Failed to restore original HDR states!")) {
       // Error already logged
       return false;
     }

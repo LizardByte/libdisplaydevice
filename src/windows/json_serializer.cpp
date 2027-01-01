@@ -34,6 +34,9 @@ namespace display_device {
     if (!nlohmann_json_t.m_activated_devices.empty()) {
       DD_JSON_TO(activated_devices)
     }
+    if (!nlohmann_json_t.m_adopted_devices.empty()) {
+      DD_JSON_TO(adopted_devices)
+    }
   }
 
   /**
@@ -49,6 +52,7 @@ namespace display_device {
     nlohmann_json_t.m_interim_primary_device = nlohmann_json_j.value("interim_primary_device", std::string {});
     nlohmann_json_t.m_pending_database_topologies = nlohmann_json_j.value("pending_database_topologies", std::vector<PendingDatabaseTopology> {});
     nlohmann_json_t.m_activated_devices = nlohmann_json_j.value("activated_devices", StringSet {});
+    nlohmann_json_t.m_adopted_devices = nlohmann_json_j.value("adopted_devices", StringSet {});
   }
 
   DD_JSON_DEFINE_SERIALIZE_STRUCT(SingleDisplayConfigState, initial, modified)

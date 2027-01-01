@@ -138,6 +138,9 @@ namespace display_device {
       for (const auto &id : initial) {
         activated.erase(id);
       }
+      for (const auto &id : state.m_modified.m_adopted_devices) {
+        activated.erase(id);  // Was active before the session, so the session did not activate it.
+      }
       return activated;
     }
 
@@ -405,6 +408,7 @@ namespace display_device {
         result.m_modified.m_original_primary_device.clear();
       }
       result.m_modified.m_interim_primary_device.clear();  // Already restored by the revert that led here.
+      result.m_modified.m_adopted_devices.clear();  // Already taken into account by the recovery that led here.
       result.m_modified.m_pending_database_topologies = collectRemainingDatabaseTopologies(state, initial, activated, available, recovered_topology, keep_pending_topology);
 
       if (!result.m_modified.hasModifications()) {
@@ -1060,6 +1064,7 @@ namespace display_device {
     cleared_data.m_modified = {cleared_data.m_modified.m_topology};
     cleared_data.m_modified.m_pending_database_topologies = cached_state->m_modified.m_pending_database_topologies;
     cleared_data.m_modified.m_activated_devices = cached_state->m_modified.m_activated_devices;
+    cleared_data.m_modified.m_adopted_devices = cached_state->m_modified.m_adopted_devices;
     if (!m_persistence_state->persistState(cleared_data)) {
       DD_LOG(error) << "Failed to save reverted settings! Undoing changes to modified topology...";
       return RevertResult::PersistenceSaveFailed;

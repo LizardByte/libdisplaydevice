@@ -56,10 +56,11 @@ TEST_F_S(SingleDisplayConfigState) {
             {"Dock1"}
           }
         },
-        .m_activated_devices = {"Stream1"}
+        .m_activated_devices = {"Stream1"},
+        .m_adopted_devices = {"Other1"}
       }
     },
-    R"({"initial":{"primary_devices":[],"topology":[]},"modified":{"activated_devices":["Stream1"],"original_hdr_states":{},"original_modes":{},"original_primary_device":"","pending_database_topologies":[{"available_devices":["Dock1","Stream1"],"primary_devices":["Dock1"],"topology":[["Dock1"]]}],"topology":[]}})"
+    R"({"initial":{"primary_devices":[],"topology":[]},"modified":{"activated_devices":["Stream1"],"adopted_devices":["Other1"],"original_hdr_states":{},"original_modes":{},"original_primary_device":"","pending_database_topologies":[{"available_devices":["Dock1","Stream1"],"primary_devices":["Dock1"],"topology":[["Dock1"]]}],"topology":[]}})"
   );
   executeInvalidJsonTestCase<display_device::SingleDisplayConfigState>();
   executeFromJsonFailureTestCase<display_device::SingleDisplayConfigState>(R"({})");
